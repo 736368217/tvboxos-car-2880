@@ -75,7 +75,7 @@ public final class DiagLog {
     /** R2 发布通道复用同一域名：历史批次与公开索引都放在日志前缀下。 */
     private static final String R2_BASE = "https://dl.736.de5.net/";
     private static final String PRODUCT = "tvbox";
-    private static final String CLIENT_VERSION = "diag-public-r99";
+    private static final String CLIENT_VERSION = "diag-public-r102";
     /** 只写令牌，构建期由 car/ci/upload-token.txt 注入；仓库与源码里没有明文。 */
     private static final String UPLOAD_TOKEN = com.github.tvbox.osc.BuildConfig.UPLOAD_TOKEN;
     private static final String LATEST_OBJECT = "logs/tvboxos-car-2880/latest.json";
@@ -84,10 +84,11 @@ public final class DiagLog {
     private static final int MAX_PARTS = 4;
     /** 单批原始日志上限；gzip 后远小于服务端 512 KiB 硬限。 */
     private static final int MAX_RAW_LOG_BYTES = 400 * 1024;
-    private static final long UPLOAD_INTERVAL_MS = 60_000L;
+    private static final long UPLOAD_INTERVAL_MS = 30_000L;
     private static final long START_DELAY_MS = 5_000L;
-    private static final long RETRY_INTERVAL_MS = 30_000L;
-    private static final long TICK_INTERVAL_MS = 30_000L;
+    private static final long RETRY_INTERVAL_MS = 15_000L;
+    private static final long TICK_INTERVAL_MS = 15_000L;
+    private static final long FLUSH_DEBOUNCE_MS = 5_000L;
 
     private static final java.util.concurrent.ExecutorService PUMP =
             Executors.newSingleThreadExecutor(runnable -> {
@@ -146,7 +147,22 @@ public final class DiagLog {
         SCHED.execute(() -> {
             writeMarker("=== manual upload requested ===");
             lastAttemptMs = System.currentTimeMillis();
+            retryPendingPublicIndex();
             uploadDue(true, "manual");
+        });
+    }
+
+    /** 播放暂停/切出/倒车切屏时非阻塞快速补传，带 5 秒防抖，避免停车熄火丢失最后一批。 */
+    public static void flushSoon(String reason) {
+        if (app == null) return;
+        long now = System.currentTimeMillis();
+        if (now - lastAttemptMs < FLUSH_DEBOUNCE_MS) return;
+        SCHED.execute(() -> {
+            long ts = System.currentTimeMillis();
+            if (ts - lastAttemptMs < FLUSH_DEBOUNCE_MS) return;
+            lastAttemptMs = ts;
+            retryPendingPublicIndex();
+            uploadDue(true, reason == null ? "flush" : reason);
         });
     }
 
@@ -294,6 +310,7 @@ public final class DiagLog {
     private static File cursorFile() { return new File(dir(), "cursor.txt"); }
     private static File pendingBody() { return new File(dir(), "pending.bin"); }
     private static File pendingMeta() { return new File(dir(), "pending.json"); }
+    private static File pendingIndex() { return new File(dir(), "pending_index.json"); }
 
     private static String loadCursor() {
         try {
@@ -391,69 +408,125 @@ public final class DiagLog {
             latest.put("dateIndex", R2_BASE + dateKey);
             latest.put("latestUrl", R2_BASE + LATEST_OBJECT);
 
-            byte[] record = latest.toString().getBytes(UTF8);
-            boolean recordOk = putPublicObject(recordKey, record, "application/json; charset=utf-8");
-            boolean dateOk = mergeDateIndex(dateKey, latest, recordKey, objectKey, record.length);
-            boolean latestOk = putPublicObject(LATEST_OBJECT, record, "application/json; charset=utf-8");
-            return recordOk && dateOk && latestOk;
+            return publishPreparedPublicRecord(latest, recordKey, dateKey, objectKey, true);
         } catch (Throwable error) {
             Log.w(TAG, "public log index exception=" + error.getClass().getSimpleName());
             return false;
         }
     }
 
-
-    /** 从 {@code from} 位置往后数 {@code count} 字节，算出新的 {@code part:offset} 游标。 */
-    private static boolean putPublicObject(String objectKey, byte[] data, String contentType) {
-        HttpURLConnection connection = null;
+    private static boolean publishPreparedPublicRecord(JSONObject latest, String recordKey,
+                                                       String dateKey, String gzipKey,
+                                                       boolean saveOnFailure) {
         try {
-            URL url = new URL(R2_BASE + objectKey);
-            connection = (HttpURLConnection) url.openConnection();
-            connection.setRequestMethod("PUT");
-            connection.setConnectTimeout(10_000);
-            connection.setReadTimeout(20_000);
-            connection.setDoOutput(true);
-            connection.setFixedLengthStreamingMode(data.length);
-            connection.setRequestProperty("Content-Type", contentType);
-            connection.setRequestProperty("Cache-Control", "no-cache");
-            connection.setRequestProperty("X-Upload-Token", UPLOAD_TOKEN);
-            try (OutputStream out = connection.getOutputStream()) {
-                out.write(data);
+            byte[] record = latest.toString().getBytes(UTF8);
+            boolean recordOk = putPublicObject(recordKey, record, "application/json; charset=utf-8");
+            boolean dateOk = recordOk && mergeDateIndex(dateKey, latest, recordKey, gzipKey, record.length);
+            boolean latestOk = dateOk && putPublicObject(LATEST_OBJECT, record, "application/json; charset=utf-8");
+            if (recordOk && dateOk && latestOk) {
+                //noinspection ResultOfMethodCallIgnored
+                pendingIndex().delete();
+                return true;
             }
-            return connection.getResponseCode() == 200;
-        } catch (Throwable error) {
-            Log.w(TAG, "public object exception=" + error.getClass().getSimpleName());
+            if (saveOnFailure) {
+                JSONObject pending = new JSONObject();
+                pending.put("recordKey", recordKey);
+                pending.put("dateKey", dateKey);
+                pending.put("gzipKey", gzipKey);
+                pending.put("record", latest);
+                persist(pendingIndex(), pending.toString().getBytes(UTF8));
+            }
             return false;
-        } finally {
-            if (connection != null) connection.disconnect();
+        } catch (Throwable error) {
+            Log.w(TAG, "publish public record exception=" + error.getClass().getSimpleName());
+            return false;
         }
     }
+
+    /** 若上次 .json.gz 上传成功但公开索引因弱网失败，下一次 tick 自动补写，避免公开日志失踪。 */
+    private static void retryPendingPublicIndex() {
+        File file = pendingIndex();
+        if (!file.isFile() || file.length() == 0) return;
+        try {
+            JSONObject pending = new JSONObject(readAll(new FileInputStream(file)));
+            JSONObject record = pending.optJSONObject("record");
+            String recordKey = pending.optString("recordKey", "");
+            String dateKey = pending.optString("dateKey", "");
+            String gzipKey = pending.optString("gzipKey", "");
+            if (record == null || recordKey.isEmpty() || dateKey.isEmpty() || gzipKey.isEmpty()) {
+                //noinspection ResultOfMethodCallIgnored
+                file.delete();
+                return;
+            }
+            if (publishPreparedPublicRecord(record, recordKey, dateKey, gzipKey, false)) {
+                writeMarker("public index retry ok key=" + recordKey);
+            }
+        } catch (Throwable error) {
+            Log.w(TAG, "retry pending index failed=" + error.getClass().getSimpleName());
+        }
+    }
+
+    /** 写公开对象，行车弱网遇瞬时 DNS/连接抖动自动退避重试一次。 */
+    private static boolean putPublicObject(String objectKey, byte[] data, String contentType) {
+        for (int attempt = 0; attempt < 2; attempt++) {
+            HttpURLConnection connection = null;
+            try {
+                URL url = new URL(R2_BASE + objectKey);
+                connection = (HttpURLConnection) url.openConnection();
+                connection.setRequestMethod("PUT");
+                connection.setConnectTimeout(10_000);
+                connection.setReadTimeout(20_000);
+                connection.setDoOutput(true);
+                connection.setFixedLengthStreamingMode(data.length);
+                connection.setRequestProperty("Content-Type", contentType);
+                connection.setRequestProperty("Cache-Control", "no-cache");
+                connection.setRequestProperty("X-Upload-Token", UPLOAD_TOKEN);
+                try (OutputStream out = connection.getOutputStream()) {
+                    out.write(data);
+                }
+                if (connection.getResponseCode() == 200) return true;
+            } catch (Throwable error) {
+                Log.w(TAG, "public object exception=" + error.getClass().getSimpleName() + " try=" + (attempt + 1));
+            } finally {
+                if (connection != null) connection.disconnect();
+            }
+            if (attempt == 0) sleep(1500L);
+        }
+        return false;
+    }
+
     private static boolean mergeDateIndex(String dateKey, JSONObject latest,
                                            String recordKey, String gzipKey, int recordBytes)
             throws org.json.JSONException {
-        JSONArray records = new JSONArray();
-        HttpURLConnection connection = null;
-        try {
-            URL readUrl = new URL(R2_BASE + dateKey);
-            connection = (HttpURLConnection) readUrl.openConnection();
-            connection.setRequestMethod("GET");
-            connection.setConnectTimeout(10_000);
-            connection.setReadTimeout(20_000);
-            connection.setRequestProperty("Cache-Control", "no-cache");
-            int code = connection.getResponseCode();
-            if (code == 200) {
-                JSONObject old = new JSONObject(readAll(connection.getInputStream()));
-                records = old.optJSONArray("records");
-                if (records == null) records = new JSONArray();
-            } else if (code != 404) {
-                return false;
+        JSONArray records = null;
+        for (int attempt = 0; attempt < 2; attempt++) {
+            HttpURLConnection connection = null;
+            try {
+                URL readUrl = new URL(R2_BASE + dateKey + "?ts=" + System.currentTimeMillis());
+                connection = (HttpURLConnection) readUrl.openConnection();
+                connection.setRequestMethod("GET");
+                connection.setConnectTimeout(10_000);
+                connection.setReadTimeout(20_000);
+                connection.setRequestProperty("Cache-Control", "no-cache");
+                int code = connection.getResponseCode();
+                if (code == 200) {
+                    JSONObject old = new JSONObject(readAll(connection.getInputStream()));
+                    records = old.optJSONArray("records");
+                    if (records == null) records = new JSONArray();
+                    break;
+                } else if (code == 404) {
+                    records = new JSONArray();
+                    break;
+                }
+            } catch (Throwable error) {
+                Log.w(TAG, "read date index exception=" + error.getClass().getSimpleName() + " try=" + (attempt + 1));
+            } finally {
+                if (connection != null) connection.disconnect();
             }
-        } catch (Throwable error) {
-            // A missing first index is normal; a malformed public index starts a clean index.
-            records = new JSONArray();
-        } finally {
-            if (connection != null) connection.disconnect();
+            if (attempt == 0) sleep(1500L);
         }
+        // 关键保护：网络异常/超时绝不回退成空数组覆盖当天已有批次，留待下次重试。
+        if (records == null) return false;
 
         String batch = latest.optString("batch", "");
         for (int i = records.length() - 1; i >= 0; i--) {
@@ -618,6 +691,7 @@ public final class DiagLog {
             if (!due) return;
             lastAttemptMs = now;
             drainNow = false;
+            retryPendingPublicIndex();
             uploadDue(false, "periodic");
         } catch (Throwable error) {
             Log.w(TAG, "tick failed: " + error.getClass().getSimpleName());
