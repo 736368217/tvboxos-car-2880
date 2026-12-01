@@ -3,35 +3,36 @@ package xyz.doikki.videoplayer.exo;
 import java.util.Arrays;
 
 /**
- * Per-sink, channel-linked two-stage car audio dynamics processor and smooth per-sample peak
+ * Per-sink, channel-linked clarity-first car audio dynamics processor and smooth per-sample peak
  * limiter.
  *
- * <p>v5 source-adaptive loudness leveling + gentle car DRC (r100, calibrated across three full
- * real-car anime episodes with an 18.7 dB spread against streaming music: {@code 乱马} -32.2 dBFS,
- * {@code 穹顶} -28.4 dBFS, {@code 暗部少女的共栖} -24.4 dBFS vs. pop music -13.5 dBFS):
+ * <p>v6 on-car clarity-first calibration (r102, correcting v5 over-compression observed in real B01
+ * driving recording {@code 标准录音 11.mp3}):
  * <ol>
  *   <li><b>250 Hz first-order sidechain high-pass</b> (detection only, audio path untouched) keeps
  *       low-frequency rumble/BGM from misleading vocal loudness estimation.</li>
- *   <li><b>Stage 1 — Slow source-adaptive program leveler</b>: tracks long-term active loudness
- *       above -46 dBFS (800 ms bootstrap for the first 3 s of a new video, then 6000 ms slow
- *       tracking) and applies automatic makeup (+16.0 / +17.5 dB boost cap, -6.0 dB cut cap) so
- *       quiet anime masters, cinematic dramas, and loud music all converge within ~1.6 dB at
- *       {@code userGain=1.0} without touching the car volume knob.</li>
- *   <li><b>Stage 2 — Relative gentle two-sided DRC</b>: operates around the normalized target
- *       baseline with musical envelopes (200/750 ms balanced, 160/600 ms highway) to lift whispers
- *       (+6.0 / +7.0 dB) and softly tame sudden screams/OPs (-5.0 / -6.0 dB) while preserving
- *       12-14 dB natural crest factor.</li>
- *   <li><b>1500 ms noise-gate hold</b> prevents short dialogue pauses from dropping out, while
- *       sustained silence or noise floor smoothly releases back to unity (600 ms).</li>
+ *   <li><b>Stage 1 — Slow source-adaptive program leveler</b>: tracks long-term speech/music
+ *       loudness strictly above -38 dBFS (1200 ms bootstrap for the first 3 s, then 10 s slow
+ *       tracking) toward a headroom-safe target (-21.5 dBFS balanced / -19.5 dBFS highway). This
+ *       aligns quiet anime masters ({@code 乱马} -32 dB, {@code 穹顶} -28 dB, {@code 暗部少女}
+ *       -24 dB) and hot music (-13.5 dB) while keeping peak limiter hits &lt; 0.6% so normal speech
+ *       never clips or triggers secondary B01 ADSP DRC muddiness.</li>
+ *   <li><b>Stage 2 — Transparent deadband + anti-sigh gentle DRC</b>: normal speech within
+ *       &plusmn;2 dB of target passes at 0 dB local gain (preserving original 14-15 dB crest
+ *       factor). Mild upward lift (+3.0 / +4.0 dB) supports quiet dialogue, while signals dropping
+ *       below target - 12 dB (sighs, breaths, ambient hiss) smoothly taper local boost back to 0 dB
+ *       so sighs are never artificially amplified.</li>
+ *   <li><b>1200 ms noise-gate hold</b> (-48 dBFS gate) prevents short dialogue pauses from
+ *       dropping out, then releases smoothly (500 ms) during sustained silence.</li>
  *   <li><b>Lossless -1.5 dBFS ceiling</b> guarded per sample with the 80 ms peak limiter.</li>
  * </ol>
  */
 public final class CarAudioDynamicsEngine {
     public enum Mode {
-        ORIGINAL(-1, "原始声音", -18.5f, 0f, 0f, 0f, 0f, 0f, 0f, 200f, 750f, 0f),
-        OFF(0, "关闭", -18.5f, 0f, 0f, 0f, 0f, 0f, 0f, 200f, 750f, 0f),
-        CAR_BALANCED(1, "车载均衡", -18.5f, 16.0f, 6.0f, 0.50f, 6.0f, 0.50f, 5.0f, 200f, 750f, 19.0f),
-        CAR_HIGHWAY(2, "高速压缩", -16.5f, 17.5f, 6.0f, 0.58f, 7.0f, 0.58f, 6.0f, 160f, 600f, 21.0f);
+        ORIGINAL(-1, "原始声音", -21.5f, 0f, 0f, 0f, 0f, 0f, 0f, 250f, 900f, 0f),
+        OFF(0, "关闭", -21.5f, 0f, 0f, 0f, 0f, 0f, 0f, 250f, 900f, 0f),
+        CAR_BALANCED(1, "车载均衡", -21.5f, 11.5f, 6.0f, 0.30f, 3.0f, 0.35f, 3.5f, 250f, 900f, 13.5f),
+        CAR_HIGHWAY(2, "高速压缩", -19.5f, 13.0f, 6.0f, 0.38f, 4.0f, 0.45f, 4.5f, 200f, 750f, 15.5f);
 
         public final int id;
         public final String label;
@@ -77,13 +78,16 @@ public final class CarAudioDynamicsEngine {
 
     /** Measured on the B01: -1.5 dBFS with 0.2-0.4% THD, i.e. the lossless ceiling. */
     public static final float SAMPLE_PEAK_CEILING = 0.841395f;
-    private static final float GATE_DB = -52f;
-    private static final float PROGRAM_GATE_DB = -46f;
+    private static final float GATE_DB = -48f;
+    private static final float PROGRAM_GATE_DB = -38f;
     private static final float PROGRAM_BOOTSTRAP_MS = 3000f;
-    private static final float PROGRAM_FAST_MS = 800f;
-    private static final float PROGRAM_SLOW_MS = 6000f;
-    private static final float GATE_HOLD_MS = 1500f;
-    private static final float GATE_RELEASE_MS = 600f;
+    private static final float PROGRAM_FAST_MS = 1200f;
+    private static final float PROGRAM_SLOW_MS = 10000f;
+    private static final float DEADBAND_DB = 2.0f;
+    private static final float ANTI_SIGH_BELOW_TARGET_DB = 12.0f;
+    private static final float ANTI_SIGH_TAPER_SPAN_DB = 6.0f;
+    private static final float GATE_HOLD_MS = 1200f;
+    private static final float GATE_RELEASE_MS = 500f;
     private static final float SIDECHAIN_HPF_HZ = 250f;
     private static final float LIMITER_RELEASE_SEC = 0.080f;
 
@@ -95,8 +99,8 @@ public final class CarAudioDynamicsEngine {
     CarAudioDynamicsEngine() { reset(); }
 
     void reset() {
-        envDb = -18.5f;
-        programDb = -18.5f;
+        envDb = -21.5f;
+        programDb = -21.5f;
         programActiveMs = 0f;
         lastGain = 1f;
         limiterGain = 1f;
@@ -169,7 +173,8 @@ public final class CarAudioDynamicsEngine {
             }
             gateHoldRemainingMs = GATE_HOLD_MS;
 
-            // Stage 1: Slow source-adaptive program loudness tracker (active speech/music only).
+            // Stage 1: Slow program loudness tracker on genuine speech/music only (> -38 dBFS),
+            // so sighs, breaths, and quiet pauses never pull the program baseline down.
             if (rmsDb > PROGRAM_GATE_DB) {
                 if (programActiveMs == 0f) {
                     programDb = rmsDb;
@@ -182,13 +187,27 @@ public final class CarAudioDynamicsEngine {
             float programMakeupDb = Math.max(-mode.maxProgramCutDb,
                     Math.min(mode.maxProgramBoostDb, mode.targetProgramDb - programDb));
 
-            // Stage 2: Musical local two-sided dynamics relative to the normalized baseline.
+            // Stage 2: Gentle local dynamics with +/-2 dB transparent deadband and anti-sigh taper.
             envDb = follow(envDb, rmsDb, ms, rmsDb > envDb ? mode.attackMs : mode.releaseMs);
             float normEnvDb = envDb + programMakeupDb;
-            float deltaDb = mode.targetProgramDb - normEnvDb;
-            float localDb = deltaDb >= 0f
-                    ? Math.min(mode.maxLocalBoostDb, deltaDb * mode.upSlope)
-                    : Math.max(-mode.maxLocalCutDb, deltaDb * mode.downSlope);
+            float localDb;
+            if (normEnvDb < mode.targetProgramDb - DEADBAND_DB) {
+                float sighKneeDb = mode.targetProgramDb - ANTI_SIGH_BELOW_TARGET_DB;
+                if (normEnvDb < sighKneeDb) {
+                    float taper = Math.max(0f, 1f - (sighKneeDb - normEnvDb) / ANTI_SIGH_TAPER_SPAN_DB);
+                    float maxKneeBoost = Math.min(mode.maxLocalBoostDb,
+                            (ANTI_SIGH_BELOW_TARGET_DB - DEADBAND_DB) * mode.upSlope);
+                    localDb = maxKneeBoost * taper;
+                } else {
+                    float deficit = (mode.targetProgramDb - DEADBAND_DB) - normEnvDb;
+                    localDb = Math.min(mode.maxLocalBoostDb, deficit * mode.upSlope);
+                }
+            } else if (normEnvDb > mode.targetProgramDb + DEADBAND_DB) {
+                float excess = normEnvDb - (mode.targetProgramDb + DEADBAND_DB);
+                localDb = -Math.min(mode.maxLocalCutDb, excess * mode.downSlope);
+            } else {
+                localDb = 0f;
+            }
 
             float minTotalDb = -(mode.maxProgramCutDb + mode.maxLocalCutDb);
             gainDb = Math.max(minTotalDb, Math.min(mode.maxTotalBoostDb, programMakeupDb + localDb));

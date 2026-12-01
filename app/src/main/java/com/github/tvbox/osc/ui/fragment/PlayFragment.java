@@ -1485,6 +1485,7 @@ public class PlayFragment extends BaseLazyFragment {
             mVideoView.pause();
             com.github.tvbox.osc.diag.DiagLog.event("playback_lifecycle_pause audio_only="
                     + hasAudioOnlyPlayback() + " was_playing=" + pausedByLifecycle);
+            com.github.tvbox.osc.diag.DiagLog.flushSoon("playback_pause");
         }
     }
 
