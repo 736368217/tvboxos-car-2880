@@ -161,7 +161,7 @@ class SettingSheetDialog extends BaseDialog {
      */
     private boolean acceptClick() {
         long now = android.os.SystemClock.uptimeMillis();
-        if (now - shownAtMs < 300L) return false;
+        if (now - shownAtMs < 120L) return false;
         if (now - lastClickMs < 400L) return false;
         lastClickMs = now;
         return true;

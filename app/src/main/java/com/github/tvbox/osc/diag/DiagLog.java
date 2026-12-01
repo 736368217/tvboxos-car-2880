@@ -732,6 +732,13 @@ public final class DiagLog {
     /** 发送已持久化的 pending 批；只有严格判据全过才推进游标。 */
     private static synchronized void uploadDue(boolean force, String reason) {
         if (app == null) return;
+        if (pendingIndex().isFile() && pendingIndex().length() > 0) {
+            retryPendingPublicIndex();
+            if (pendingIndex().isFile() && pendingIndex().length() > 0) {
+                Log.w(TAG, "public index pending; hold next batch");
+                return;
+            }
+        }
         if (!prepareBatch(reason)) return;
         byte[] body;
         JSONObject meta;
