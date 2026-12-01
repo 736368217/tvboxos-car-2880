@@ -13,7 +13,7 @@
 
 TVBox 由启用列表定位 `EdgeBackService`，向同一个包的 `${applicationId}.edgeback` 调用 `edgeBackState`。仅在读到 `enabled=true` 时停用自己的边缘返回。旧版 CarClash 2.11.64 缺少接口，MuMu 设置页实际显示「carclash 无法读取」。
 
-CarClash 配套源码位于私有仓库分支 `feat/tvbox-edgeback-status`，提交 `5e3de23dd197fb5e74c735d9f0a01aec6e68affd`，基于 `1e49816`。接口在主进程读 `EdgeBack.isEnabled`，核对 TVBox 包名和调用 UID 的签名后返回布尔值。配套包 `2.11.66` 在 MuMu 完成关闭、开启和回切验证。系统服务保持启用时，TVBox 依次显示「应用内关闭」「接管中」「应用内关闭」。同证书异包名的查询实测被拒绝。见[联调记录](../reports/r101-carclash-edgeback.md)。
+CarClash 配套源码在私有仓库 `feat/tvbox-edgeback-status`，并已快进 `main`（提交 `ddd89ee6`，基于 `1e49816`）。接口在主进程读 `EdgeBack.isEnabled`，核对 TVBox 包名和调用 UID 的签名后返回布尔值。配套包 **2.11.67 / 211067** 已发布到 R2 清单 `https://dl.736.de5.net/carclash-hybrid/latest.json` 与 GitHub Release `v2.11.67`，APK SHA-256 `90ebb6bf…`。系统服务保持启用时，TVBox 依次显示「应用内关闭」「接管中」「应用内关闭」，同证书异包名的查询被拒绝。在设备上从 2.11.64 实测：App 自行发现 2.11.67、下载校验并完成安装。见[联调记录](../reports/r101-carclash-edgeback.md)与[发布回执](../reports/carclash-2.11.67-verification.json)。
 
 ## 验收证据
 
