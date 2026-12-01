@@ -41,3 +41,18 @@
 - **边播边传提速**：定时上传间隔从 `60 s` 缩短至 **`30 s`**，轮询/失败重试从 `30 s` 缩短至 **`15 s`**，同时在播放暂停/切后台时立即触发补传。
 - **修复 `mergeDateIndex()` 覆盖清空 Bug**：仅 HTTP `404` 视为当天首次建索引；任何网络超时、DNS 异常或非 `200/404` 状态码一律返回失败，绝不覆盖当天已有索引。
 - **弱网自动重试 + 公开索引持久化补传**：`putPublicObject` 增加一次 1.5 s 退避重试；若 `.json.gz` 已上传成功但公开索引因地库/隧道弱网失败，把待发布公开记录持久化到 `pending_index.json`，下次联网 `tick()` 自动补写 `records/`、`dates/` 与 `latest.json`。
+
+## 3. 合入与验证
+
+- PR #4 已合入 `main`，合并提交 `7a9b6b25df9e1907b3c764b994ae606240506cd3`。合入前修复了两项实机发现的问题：公开索引待补发时暂停下一批压缩日志上传，避免单槽待补记录被覆盖；设置弹窗首击防抖由 300 ms 收窄到 120 ms，避免高速压缩的合法点击被吞掉。
+- `:app:assemblePythonRelease` 成功，B01 APK 门禁通过。主机回归为 `ALL_HOST_TESTS_PASS`，`AudioDynamicsHostTest PASS checks=71`。
+- 最终实测签名包为 64,824,182 字节，SHA-256 `d70e94c57533bf545b3c5aa574a2cfc01cf146776d48b4e933a3475475ca28be`，签名证书 SHA-256 `2feb63c511cd725795cadc8fa890f9cbc754fe59c0bbfe0787ac33f94f44fa9c`。
+- MuMu Android 15、2880×1620、density 160、固定双集样片上，最终修复包通过 `audio_fixture` **88 项，0 失败**，覆盖三档音频切换、EXO/PCM 管线、播放器实例保持、换集重应用、滤镜、字幕、后台暂停和冷启动相关路径。机主 r99 包已恢复，测试包已卸载，实例租约已释放。
+
+## 4. 发布
+
+- R2 主通道：`https://dl.736.de5.net/tvboxos-car-2880/latest.json`
+- GitHub 备用 Release：`https://github.com/736368217/tvboxos-car-2880/releases/tag/v3.1.0-car.7-r102`
+- 两个通道整包回读均为同一 64,824,182 字节和 SHA-256，发布回执见 [r102-release-verification.json](../reports/r102-release-verification.json)。
+
+本轮使用 MuMu 和本地双集样片。零跑 B01 真车硬件、车机网络和主观听感仍需实车验证。
