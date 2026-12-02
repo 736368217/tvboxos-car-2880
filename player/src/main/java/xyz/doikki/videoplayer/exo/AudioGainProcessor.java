@@ -19,6 +19,13 @@ public final class AudioGainProcessor extends BaseAudioProcessor {
     private volatile float gain = 1f;
     private volatile long queueCalls;
     private volatile float lastAppliedGain = 1f;
+    private static volatile float latestOutputRmsDb = -96f;
+    private static volatile long latestOutputTimeMs;
+
+    /** Latest PCM playback RMS in dBFS (returns -96 dBFS if playback has been idle > 300 ms). */
+    public static float latestOutputRmsDb() {
+        return System.currentTimeMillis() - latestOutputTimeMs > 300L ? -96f : latestOutputRmsDb;
+    }
     private long lastReportNs;
     private float[] scratch = new float[0];
 
@@ -140,6 +147,24 @@ public final class AudioGainProcessor extends BaseAudioProcessor {
         output.put(input); // Exo supplies whole frames; do not drop any trailing bytes.
         output.flip();
         lastAppliedGain = appliedGain;
+        if (frames > 0 && channels > 0) {
+            double blockPower = 0d;
+            if (report && outputPower > 0d) {
+                blockPower = outputPower / (frames * (double) channels);
+            } else {
+                int scLen = Math.min(scratch.length, Math.max(1, rate / 100) * channels);
+                int stride = Math.max(1, scLen / 64);
+                int n = 0;
+                for (int i = 0; i < scLen; i += stride) {
+                    float v = scratch[i];
+                    blockPower += (double) v * v;
+                    n++;
+                }
+                if (n > 0) blockPower /= n;
+            }
+            latestOutputRmsDb = (float) (10d * Math.log10(Math.max(1e-10, blockPower)));
+            latestOutputTimeMs = System.currentTimeMillis();
+        }
         if (report) log("queue n=" + queueCalls + " mode=" + mode + " user=" + userGain
                 + " gain=" + appliedGain + " frames=" + frames + " channels=" + channels
                 + " inPeak=" + inputPeak + " outPeak=" + outputPeak

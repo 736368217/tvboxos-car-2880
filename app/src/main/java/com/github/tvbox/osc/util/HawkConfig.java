@@ -117,6 +117,8 @@ public class HawkConfig {
     public static final String SOURCE_LEVEL_MATCH = "source_level_match"; // legacy DRC preference
     // 音频属性对齐：显式声明 USAGE_MEDIA/CONTENT_TYPE_MOVIE，与音乐 App 走同一系统媒体通道。
     public static final String AUDIO_USAGE_MEDIA = "audio_usage_media"; // default true
+    public static final String CABIN_AUDIO_DIAG = "cabin_audio_diag_enabled"; // default false: opt-in playback cabin recording + R2 upload
+    public static final String VEHICLE_SPEED_DIAG = "vehicle_speed_diag_enabled"; // default true: read-only CarPropertyManager speed probe
     public static final String BRIGHTNESS_GESTURE = "brightness_gesture"; // default false: brightness follows system
     // 应用内更新：启动静默检查 + 设置页手动检查
     public static final String UPDATE_AUTO_CHECK = "update_auto_check"; // default true
