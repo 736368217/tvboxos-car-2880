@@ -53,11 +53,11 @@ public class AdvancedSettingsDialog extends SettingSheetDialog {
         });
 
         int srPref = CarEnhance.preferredSrTier();
-        addRow("超分档位", "播放页一键开关超分时使用的档位（当前：" + (CarEnhance.videoSrEnabled() ? "已开启" : "已关闭") + "）",
+        addRow("超分档位", "播放页「超分补帧」开关开启时使用的超分档位（当前：" + (CarEnhance.videoSrEnabled() ? "已开启" : "已关闭") + "）",
                 "Lv" + srPref + " " + VideoEnhanceTiers.srName(srPref), v -> showTierPicker(true));
 
         int memcPref = CarEnhance.preferredMemcTier();
-        addRow("补帧档位", "播放页一键开关补帧时使用的档位（当前：" + (CarEnhance.videoInterpEnabled() ? "已开启" : "已关闭") + "）",
+        addRow("补帧档位", "播放页「超分补帧」开关开启时使用的补帧档位（当前：" + (CarEnhance.videoInterpEnabled() ? "已开启" : "已关闭") + "）",
                 "Lv" + memcPref + " " + VideoEnhanceTiers.memcName(memcPref), v -> showTierPicker(false));
 
         String backState = InAppBackButton.isEnabled() ? "已开启" : "已关闭";

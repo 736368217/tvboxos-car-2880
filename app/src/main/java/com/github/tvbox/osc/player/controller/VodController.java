@@ -442,10 +442,10 @@ public class VodController extends BaseController {
             mCarVideoBtn.setText("滤镜" + (CarEnhance.videoEnhanceEnabled() ? "开" : "关"));
         }
         if (mCarSrBtn != null) {
-            mCarSrBtn.setText("超分" + (CarEnhance.videoSrEnabled() ? "开" : "关"));
+            mCarSrBtn.setText("超分补帧" + (CarEnhance.videoEnhanceBoostEnabled() ? "开" : "关"));
         }
         if (mCarInterpBtn != null) {
-            mCarInterpBtn.setText("补帧" + (CarEnhance.videoInterpEnabled() ? "开" : "关"));
+            mCarInterpBtn.setVisibility(GONE);
         }
         updateAudioButtons();
         updateFrameRateDisplay();
@@ -518,19 +518,18 @@ public class VodController extends BaseController {
         return Math.max(mLastCpu, Math.max(mLastAppCpu, mLastMem));
     }
 
-    /** 播放页一键开关超分 / 补帧（档位在「设置 → 高级设置」中调整）。 */
-    private void toggleEnhanceSwitch(final boolean superResolution) {
-        boolean enabled = superResolution ? CarEnhance.toggleVideoSr() : CarEnhance.toggleVideoInterp();
+    /** 播放页单键同时开关超分与补帧（档位在「设置 → 高级设置」中调整）。 */
+    private void toggleEnhanceSwitch() {
+        boolean enabled = CarEnhance.toggleVideoEnhanceBoost();
         CarEnhance.applyVideo(mCarVideoView);
         updateCarEnhanceButtons();
-        int tier = superResolution ? CarEnhance.srTier() : CarEnhance.memcTier();
-        boolean active = enabled && mCarVideoView != null && (superResolution
-                ? mCarVideoView.isSuperResolutionRuntimeActive()
-                : mCarVideoView.isInterpolationRuntimeActive());
-        String name = superResolution ? VideoEnhanceTiers.srName(tier) : VideoEnhanceTiers.memcName(tier);
-        CarEnhance.toast(getContext(), !enabled
-                ? (superResolution ? "超分已关闭" : "补帧已关闭")
-                : (active ? "已开启 · " + name : "已请求 · " + name));
+        if (!enabled) {
+            CarEnhance.toast(getContext(), "超分与补帧已关闭");
+            return;
+        }
+        int sr = CarEnhance.srTier();
+        int memc = CarEnhance.memcTier();
+        CarEnhance.toast(getContext(), "已开启 · 超分Lv" + sr + " / 补帧Lv" + memc);
     }
 
     /** 超分 / 补帧档位：0..3 直接点选，避免循环点击一次跳两档。 */
@@ -749,16 +748,12 @@ public class VodController extends BaseController {
             @Override
             public void onClick(View v) {
                 FastClickCheckUtil.check(v);
-                toggleEnhanceSwitch(true);
+                toggleEnhanceSwitch();
             }
         });
-        mCarInterpBtn.setOnClickListener(new OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                FastClickCheckUtil.check(v);
-                toggleEnhanceSwitch(false);
-            }
-        });
+        if (mCarInterpBtn != null) {
+            mCarInterpBtn.setVisibility(GONE);
+        }
         updateCarEnhanceButtons();
         mSubtitleView = findViewById(R.id.subtitle_view);
         mLyricView = findViewById(R.id.lyric_view);

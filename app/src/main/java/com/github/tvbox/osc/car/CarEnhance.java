@@ -275,6 +275,31 @@ public final class CarEnhance {
         }
     }
 
+    /** 超分或补帧任意一项处于开启状态即视为「超分补帧」已开启。 */
+    public static boolean videoEnhanceBoostEnabled() {
+        return videoSrEnabled() || videoInterpEnabled();
+    }
+
+    /** 播放页合并开关：一键同时开启或关闭超分与补帧（开启时恢复设置页选定档位，关闭时不丢失偏好）。 */
+    public static boolean toggleVideoEnhanceBoost() {
+        boolean next = !videoEnhanceBoostEnabled();
+        if (next) {
+            int sr = preferredSrTier();
+            int memc = preferredMemcTier();
+            Hawk.put(HawkConfig.VIDEO_SR_TIER, sr);
+            Hawk.put(HawkConfig.VIDEO_SR, sr > VideoEnhanceTiers.SR_OFF ? 1 : 0);
+            Hawk.put(HawkConfig.VIDEO_MEMC_TIER, memc);
+            Hawk.put(HawkConfig.VIDEO_INTERP, memc > VideoEnhanceTiers.MEMC_OFF ? 1 : 0);
+        } else {
+            Hawk.put(HawkConfig.VIDEO_SR_TIER, VideoEnhanceTiers.SR_OFF);
+            Hawk.put(HawkConfig.VIDEO_SR, 0);
+            Hawk.put(HawkConfig.VIDEO_MEMC_TIER, VideoEnhanceTiers.MEMC_OFF);
+            Hawk.put(HawkConfig.VIDEO_INTERP, 0);
+        }
+        refreshActiveVideo();
+        return next;
+    }
+
     /** 播放页一键开关超分：开启时恢复设置页选定档位，关闭时不丢失偏好档位。 */
     public static boolean toggleVideoSr() {
         boolean next = !videoSrEnabled();
