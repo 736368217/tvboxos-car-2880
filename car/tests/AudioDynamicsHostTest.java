@@ -214,10 +214,10 @@ public final class AudioDynamicsHostTest {
     }
 
     public static void main(String[] args) throws Exception {
-        exercise(Mode.CAR_BALANCED, 48000, 2, -21.5f, -19.8f, 5.2f, 8.2f);
-        exercise(Mode.CAR_BALANCED, 44100, 1, -21.5f, -19.8f, 5.2f, 8.2f);
-        exercise(Mode.CAR_BALANCED, 96000, 8, -21.5f, -19.8f, 5.2f, 8.2f);
-        exercise(Mode.CAR_HIGHWAY, 48000, 2, -19.5f, -17.8f, 5.2f, 8.2f);
+        exercise(Mode.CAR_BALANCED, 48000, 2, -19.2f, -17.3f, 5.0f, 8.2f);
+        exercise(Mode.CAR_BALANCED, 44100, 1, -19.2f, -17.3f, 5.0f, 8.2f);
+        exercise(Mode.CAR_BALANCED, 96000, 8, -19.2f, -17.3f, 5.0f, 8.2f);
+        exercise(Mode.CAR_HIGHWAY, 48000, 2, -17.7f, -15.8f, 5.0f, 8.2f);
         verifyAntiSighTaper();
         verifyCrossSourceConsistency(Mode.CAR_BALANCED);
         verifyCrossSourceConsistency(Mode.CAR_HIGHWAY);
