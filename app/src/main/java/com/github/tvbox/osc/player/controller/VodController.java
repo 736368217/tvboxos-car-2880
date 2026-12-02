@@ -513,6 +513,10 @@ public class VodController extends BaseController {
             if (builder.length() > 0) builder.append(" · ");
             builder.append("内存 ").append(mLastMem).append('%');
         }
+        if (com.github.tvbox.osc.diag.CabinAudioRecorder.get().isActivelyRecording()) {
+            if (builder.length() > 0) builder.append(" · ");
+            builder.append("● 录音中");
+        }
         return builder.length() == 0 ? null : builder.toString();
     }
 

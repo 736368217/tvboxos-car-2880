@@ -173,6 +173,42 @@ public final class DiagLog {
         });
     }
 
+    /** 包内复用：返回设备 ID / 应用版本 / R2 公开根地址，供诊断录音分片上云共享同一通道。 */
+    static String currentDeviceId() {
+        return deviceId == null ? "tvbox-unknown" : deviceId;
+    }
+
+    static String currentAppVersion() {
+        return appVersion == null ? "unknown" : appVersion;
+    }
+
+    static String r2BaseUrl() {
+        return R2_BASE;
+    }
+
+    static boolean putDiagObject(String objectKey, byte[] data, String contentType) {
+        return putPublicObject(objectKey, data, contentType);
+    }
+
+    static String getDiagObjectText(String objectKey) {
+        for (int attempt = 0; attempt < 2; attempt++) {
+            Request request = new Request.Builder()
+                    .url(R2_BASE + objectKey + "?ts=" + System.currentTimeMillis())
+                    .get()
+                    .header("Cache-Control", "no-cache")
+                    .build();
+            try (Response response = httpClient().newCall(request).execute()) {
+                int code = response.code();
+                if (code == 200 && response.body() != null) return response.body().string();
+                if (code == 404) return "";
+            } catch (Throwable error) {
+                Log.w(TAG, "get diag object exception=" + error.getClass().getSimpleName());
+            }
+            if (attempt == 0) sleep(1500L);
+        }
+        return null;
+    }
+
     /** 供设置页展示的状态文案（不含凭据）。 */
     public static String status() {
         if (app == null) return "未启动";

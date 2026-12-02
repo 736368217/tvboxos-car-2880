@@ -7,7 +7,9 @@ import android.content.Context;
 import android.content.Intent;
 import android.widget.Toast;
 
+import android.Manifest;
 import androidx.annotation.NonNull;
+import androidx.core.app.ActivityCompat;
 
 import com.github.tvbox.osc.BuildConfig;
 import com.github.tvbox.osc.car.CarEnhance;
@@ -100,6 +102,44 @@ public class AdvancedSettingsDialog extends SettingSheetDialog {
             }, owner);
         });
 
+        boolean cabinRec = com.github.tvbox.osc.diag.CabinAudioRecorder.isEnabled();
+        addRow("行车诊断录音上云",
+                "播放时自动录制 60s AAC 分片上云并观测车内底噪（AI/通话时自动让行，默认关）",
+                com.github.tvbox.osc.diag.CabinAudioRecorder.get().statusSummary(), v -> {
+            if (!cabinRec) {
+                com.github.tvbox.osc.diag.CabinAudioRecorder.setEnabled(getContext(), true);
+                if (!com.github.tvbox.osc.diag.CabinAudioRecorder.hasRecordPermission(getContext()) && owner != null) {
+                    ActivityCompat.requestPermissions(owner, new String[]{Manifest.permission.RECORD_AUDIO}, 1041);
+                    Toast.makeText(getContext(), "请授予麦克风权限后开始播放自动录音", Toast.LENGTH_LONG).show();
+                } else {
+                    Toast.makeText(getContext(), "已开启播放自动录音上云（退出播放即停）", Toast.LENGTH_SHORT).show();
+                }
+            } else {
+                com.github.tvbox.osc.diag.CabinAudioRecorder.setEnabled(getContext(), false);
+                Toast.makeText(getContext(), "已关闭播放诊断录音", Toast.LENGTH_SHORT).show();
+            }
+            notifyChanged();
+            render();
+        });
+
+        com.github.tvbox.osc.diag.VehicleSpeedMonitor.get().ensureStarted(getContext());
+        addRow("车速/车况检测",
+                "只读接入 CarPropertyManager 车速属性（U1 实车验证）",
+                com.github.tvbox.osc.diag.VehicleSpeedMonitor.get().statusSummary(), v -> {
+            if (!com.github.tvbox.osc.diag.VehicleSpeedMonitor.hasPermission(
+                    getContext(), com.github.tvbox.osc.diag.VehicleSpeedMonitor.PERM_CAR_SPEED) && owner != null) {
+                ActivityCompat.requestPermissions(owner, new String[]{
+                        com.github.tvbox.osc.diag.VehicleSpeedMonitor.PERM_CAR_SPEED,
+                        com.github.tvbox.osc.diag.VehicleSpeedMonitor.PERM_CAR_POWERTRAIN
+                }, 1042);
+                Toast.makeText(getContext(), "已发起车速权限申请，授权后点此刷新", Toast.LENGTH_LONG).show();
+            } else {
+                com.github.tvbox.osc.diag.VehicleSpeedMonitor.get().reconnect(getContext());
+                Toast.makeText(getContext(), com.github.tvbox.osc.diag.VehicleSpeedMonitor.get().statusSummary(), Toast.LENGTH_SHORT).show();
+            }
+            render();
+        });
+
         addRow("诊断日志上传", "上传当前诊断批次到发布通道", "立即上传", v -> {
             com.github.tvbox.osc.diag.DiagLog.event("diag_upload_manual");
             com.github.tvbox.osc.diag.DiagLog.uploadNow();
@@ -115,7 +155,9 @@ public class AdvancedSettingsDialog extends SettingSheetDialog {
                                 + "\nvolume=" + Math.round(CarEnhance.appGain() * 100) + "%"
                                 + "\naudio=" + CarEnhance.audioProcessingMode().label
                                 + "\nback=" + InAppBackButton.getMode()
-                                + "\ncarclash=" + InAppBackButton.carClashBackSummary(getContext())));
+                                + "\ncarclash=" + InAppBackButton.carClashBackSummary(getContext())
+                                + "\nspeed=" + com.github.tvbox.osc.diag.VehicleSpeedMonitor.get().statusSummary()
+                                + "\ncabinRec=" + com.github.tvbox.osc.diag.CabinAudioRecorder.get().statusSummary()));
             }
             Toast.makeText(getContext(), "诊断信息已复制", Toast.LENGTH_SHORT).show();
         });

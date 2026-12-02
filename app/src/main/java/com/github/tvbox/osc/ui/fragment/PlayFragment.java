@@ -307,6 +307,15 @@ public class PlayFragment extends BaseLazyFragment {
                     }
                 }
                 if (!switchingPlayback) updateMusicSession();
+                if (playState == VideoView.STATE_PLAYING) {
+                    String title = mVodInfo != null ? mVodInfo.name : "";
+                    com.github.tvbox.osc.diag.CabinAudioRecorder.get().onPlaybackStateChanged(getContext(), true, title);
+                } else if (playState == VideoView.STATE_PAUSED
+                        || playState == VideoView.STATE_PLAYBACK_COMPLETED
+                        || playState == VideoView.STATE_ERROR
+                        || playState == VideoView.STATE_IDLE) {
+                    com.github.tvbox.osc.diag.CabinAudioRecorder.get().onPlaybackStateChanged(getContext(), false, null);
+                }
             }
         });
         mController.setListener(new VodController.VodControlListener() {
@@ -897,6 +906,7 @@ public class PlayFragment extends BaseLazyFragment {
     private void stopMusicSessionForFailedPlayback() {
         switchingPlayback = false;
         audioPlayback = false;
+        com.github.tvbox.osc.diag.CabinAudioRecorder.get().onPlaybackStateChanged(getContext(), false, null);
         MusicPlaybackService.stop(getContext(), this);
     }
 
