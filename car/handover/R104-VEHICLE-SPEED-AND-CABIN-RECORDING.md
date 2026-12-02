@@ -22,7 +22,7 @@
 
 | 用途 | URL | 说明 |
 |---|---|---|
-| **最新一段实车录音元数据** | `https://dl.736.de5.net/logs/tvboxos-car-2880/audio_latest.json` | 含 `audioUrl`、时长、字节数、当前音频档位、App 音量、原始车速 `speedRaw`、车速状态 `speedState`、句间底噪 `cabinNoiseFloorDb`、让行/静音次数、剧名 |
+| **最新一段实车录音元数据** | `https://dl.736.de5.net/logs/tvboxos-car-2880/audio_latest.json` | 含 `audioUrl`、时长、字节数、当前音频档位、App 音量、原始车速 `speedRaw`、车速状态 `speedState`、句间底噪 `cabinNoiseFloorDb`、让行/静音次数；不写入剧名等不必要敏感元数据 |
 | **当天全部录音分片清单** | `https://dl.736.de5.net/logs/tvboxos-car-2880/audio_dates/YYYY-MM-DD.json` | 当日所有 60 秒 `.m4a` 分片列表 |
 | **原始 `.m4a` 音频对象** | `https://dl.736.de5.net/logs/tvboxos-car-2880/audio/<device>-<ts>.m4a` | `16 kHz` 单声道 `32 kbps` AAC-LC（单段约 240 KiB，本地离线缓存上限 32 MiB（约 130 分钟），每日上传上限 240 段（4 小时）） |
 
