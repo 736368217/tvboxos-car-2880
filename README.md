@@ -65,3 +65,5 @@ Linux 使用 `./gradlew`。依赖已缓存时可加 `--offline`。主机脚本�
 2026-11-28：已发布 **3.1.0-car.7-r101 / versionCode 73**，纳入 PR #3 音频 v5，简化播放栏与高级设置。MuMu 双集与冷启动通过 97 项断言。R2 主通道和 GitHub 备用资产的整包摘要与签名一致。见 [r101 说明与验收](car/handover/R101-PLAYBACK-SETTINGS.md)和[发布回读记录](car/reports/r101-release-verification.json)。
 
 2026-12-01：已发布 **3.1.0-car.7-r102 / versionCode 74**，PR #4 已合入 `main`（合并提交 `7a9b6b25`）。音频 v6 降低动态提升并增加防叹气软回落，在线日志增加暂停补传和公开索引保护；车机弹窗首击防抖修复。主机回归全绿，MuMu 双集通过 88 项。R2 与 GitHub 资产整包回读摘要、签名一致，见 [r102 说明与验收](car/handover/R102-AUDIO-V6-DIAGLOG.md)和[发布回读记录](car/reports/r102-release-verification.json)。
+
+2026-12-03：已发布 **3.1.0-car.7-r103 / versionCode 75**，PR #5–#8 全部合入 `main`（组合提交 `85189116`）。纳入音频 v7、V8「智能人声」、Exo/CDN 稳定性、超分补帧单按钮和高级设置档位。主机回归全绿，MuMu 双集与专项功能通过 99 项。R2 与 GitHub 资产整包回读摘要、签名一致，见 [r103 说明与验收](car/handover/R103-AUDIO-V8-RELEASE.md)和[发布回读记录](car/reports/r103-release-verification.json)。

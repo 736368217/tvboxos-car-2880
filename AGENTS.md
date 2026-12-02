@@ -22,4 +22,4 @@
 
 ## 当前状态
 
-2026-12-01：当前已发布 **3.1.0-car.7-r102 / versionCode 74**，PR #4 已合入 `main`，R2 和 GitHub 资产均已整包回读验签。音频 v6、在线日志加固与车机实机验收见 `car/handover/R102-AUDIO-V6-DIAGLOG.md`；r99 的公开诊断日志契约继续适用。
+2026-12-03：当前已发布 **3.1.0-car.7-r103 / versionCode 75**，PR #5–#8 已合入 `main`，R2 和 GitHub 资产均已整包回读验签。音频 v7/V8、Exo/CDN、超分补帧设置和车机实机验收见 `car/handover/R103-AUDIO-V8-RELEASE.md`。
