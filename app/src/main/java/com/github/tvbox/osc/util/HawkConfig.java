@@ -107,6 +107,8 @@ public class HawkConfig {
     public static final String VIDEO_INTERP = "video_interp"; // legacy 0/1, kept in sync with VIDEO_MEMC_TIER
     public static final String VIDEO_SR_TIER = "video_sr_tier"; // 0 off, 1 SGSR, 2 FSR, 3 anime
     public static final String VIDEO_MEMC_TIER = "video_memc_tier"; // 0 off, 1 oversample, 2 cubic, 3 safe-flow
+    public static final String VIDEO_SR_PREF_TIER = "video_sr_pref_tier"; // 1..3 remembered preferred SR tier for playback toggle
+    public static final String VIDEO_MEMC_PREF_TIER = "video_memc_pref_tier"; // 1..3 remembered preferred MEMC tier for playback toggle
     public static final String VOLUME_GAIN = "app_volume_gain"; // 0-500, default 100 (app-level gain, not system volume)
     /** 用户要求过 >100% 音量：下次起播强制 EXO，避免再为调音量中途重建播放器。 */
     public static final String PREFER_VOLUME_BOOST_EXO = "prefer_volume_boost_exo";

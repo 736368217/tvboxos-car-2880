@@ -22,6 +22,7 @@ import com.orhanobut.hawk.Hawk;
 import org.greenrobot.eventbus.EventBus;
 
 import xyz.doikki.videoplayer.exo.CarAudioDynamicsEngine.Mode;
+import xyz.doikki.videoplayer.render.VideoEnhanceTiers;
 
 /** Advanced settings using the same sheet and option rows as the original app dialogs. */
 public class AdvancedSettingsDialog extends SettingSheetDialog {
@@ -50,6 +51,14 @@ public class AdvancedSettingsDialog extends SettingSheetDialog {
         addRow("音量测试片", "使用当前 EXO 音频处理档位播放内置诊断片", "播放", v -> {
             if (owner != null) owner.startActivity(new Intent(owner, AudioDiagnosticActivity.class));
         });
+
+        int srPref = CarEnhance.preferredSrTier();
+        addRow("超分档位", "播放页「超分补帧」开关开启时使用的超分档位（当前：" + (CarEnhance.videoSrEnabled() ? "已开启" : "已关闭") + "）",
+                "Lv" + srPref + " " + VideoEnhanceTiers.srName(srPref), v -> showTierPicker(true));
+
+        int memcPref = CarEnhance.preferredMemcTier();
+        addRow("补帧档位", "播放页「超分补帧」开关开启时使用的补帧档位（当前：" + (CarEnhance.videoInterpEnabled() ? "已开启" : "已关闭") + "）",
+                "Lv" + memcPref + " " + VideoEnhanceTiers.memcName(memcPref), v -> showTierPicker(false));
 
         String backState = InAppBackButton.isEnabled() ? "已开启" : "已关闭";
         addRow("本应用返回", "边缘手势返回组件", backState, v -> {
@@ -119,6 +128,29 @@ public class AdvancedSettingsDialog extends SettingSheetDialog {
             }
             Toast.makeText(getContext(), "诊断信息已复制", Toast.LENGTH_SHORT).show();
         });
+    }
+
+    private void showTierPicker(final boolean superResolution) {
+        SettingSheetDialog picker = new SettingSheetDialog(getContext(), superResolution ? "超分档位" : "补帧档位");
+        int current = superResolution ? CarEnhance.preferredSrTier() : CarEnhance.preferredMemcTier();
+        int maxTier = superResolution ? VideoEnhanceTiers.SR_ANIME : VideoEnhanceTiers.MEMC_SAFE_FLOW;
+        for (int tier = 1; tier <= maxTier; tier++) {
+            final int selected = tier;
+            String label = "Lv" + tier + " " + (superResolution
+                    ? VideoEnhanceTiers.srName(tier) : VideoEnhanceTiers.memcName(tier));
+            picker.addOption(label, tier == current, v -> {
+                if (superResolution) {
+                    CarEnhance.setPreferredSrTier(selected);
+                } else {
+                    CarEnhance.setPreferredMemcTier(selected);
+                }
+                notifyChanged();
+                render();
+                picker.dismiss();
+            });
+        }
+        picker.setCloseText("关闭");
+        picker.show();
     }
 
     private void notifyChanged() {
