@@ -15,7 +15,8 @@ public class AudioModeDialog extends SettingSheetDialog {
     private static final Mode[] MODES = {
             Mode.ORIGINAL,
             Mode.CAR_BALANCED,
-            Mode.CAR_HIGHWAY
+            Mode.CAR_HIGHWAY,
+            Mode.CAR_DIALOGUE_V8
     };
 
     public AudioModeDialog(@NonNull Context context, Mode selected, Listener listener) {

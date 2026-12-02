@@ -213,6 +213,72 @@ public final class AudioDynamicsHostTest {
                 "sidechain HPF attenuates 60 Hz detection relative to 1 kHz: rumbleLift=" + rumbleLift + " vocalLift=" + vocalLift);
     }
 
+
+    /** V8 verification: multi-rate/channel ceiling, dialog-gated cross-source convergence, bass immunity, and mute. */
+    private static void verifyV8Engine() throws Exception {
+        float ceiling = CarAudioDynamicsEngine.SAMPLE_PEAK_CEILING * 32768f;
+        int[][] configs = {{48000, 2}, {44100, 1}, {96000, 8}};
+        for (int[] cfg : configs) {
+            int rate = cfg[0], ch = cfg[1];
+            AudioGainProcessor p = AudioGainProcessor.create();
+            p.setMode(Mode.CAR_DIALOGUE_V8);
+            p.configure(new AudioFormat(rate, ch, C.ENCODING_PCM_16BIT));
+            p.flush();
+
+            // Quiet centered vocal tone (1 kHz, -30 dBFS) should lift near -18 dBFS target
+            short[] quietVocal = toneFreq(rate, ch, 100, .04472136, 1000.0);
+            short[] outQuiet = settle(p, quietVocal, 65);
+            double qDb = db(outQuiet, 0);
+            check(qDb >= -21.5 && qDb <= -14.5,
+                    "V8 " + rate + "Hz " + ch + "ch quiet vocal levels to target: " + qDb);
+
+            // 500% transient spike must never exceed -1.5 dBFS ceiling (+1 LSB) across lookahead window
+            p.setGain(5f);
+            short[] spike = toneFreq(rate, ch, 100, .97, 1000.0);
+            spike[0] = Short.MIN_VALUE;
+            short[] outSpike1 = run(p, spike);
+            short[] outSpike2 = run(p, spike);
+            check(peak(outSpike1) <= ceiling + 1 && peak(outSpike2) <= ceiling + 1,
+                    "V8 lookahead ceiling held at " + rate + "Hz " + ch + "ch: " + peak(outSpike1) + "/" + peak(outSpike2));
+
+            // Explicit mute clears ring and outputs silence
+            p.setGain(0f);
+            check(peak(run(p, spike)) == 0, "V8 explicit mute");
+        }
+
+        // Cross-source dialog-gated consistency: -30 dBFS vs -16 dBFS centered vocal converge within 2.0 dB
+        short[] quietAnime = toneFreq(48000, 2, 100, .0447, 1000.0);
+        short[] hotSpeech = toneFreq(48000, 2, 100, .2239, 1000.0);
+        AudioGainProcessor pQ = AudioGainProcessor.create();
+        pQ.setMode(Mode.CAR_DIALOGUE_V8);
+        pQ.configure(new AudioFormat(48000, 2, C.ENCODING_PCM_16BIT));
+        pQ.flush();
+        double outQ = db(settle(pQ, quietAnime, 65), 0);
+
+        AudioGainProcessor pH = AudioGainProcessor.create();
+        pH.setMode(Mode.CAR_DIALOGUE_V8);
+        pH.configure(new AudioFormat(48000, 2, C.ENCODING_PCM_16BIT));
+        pH.flush();
+        double outH = db(settle(pH, hotSpeech, 65), 0);
+
+        double spread = Math.abs(outH - outQ);
+        check(spread <= 2.0, "V8 cross-source vocal convergence failed: quiet=" + outQ + " hot=" + outH + " spread=" + spread);
+
+        // Bass explosion immunity: loud 80 Hz rumble should NOT drag vocal program baseline down
+        short[] bassBurst = toneFreq(48000, 2, 100, .45, 80.0);
+        settle(pQ, bassBurst, 20); // 2 seconds of loud bass
+        double afterBass = db(settle(pQ, quietAnime, 5), 0);
+        check(Math.abs(afterBass - outQ) <= 2.5,
+                "V8 dialog gate resists bass burst ducking: before=" + outQ + " after=" + afterBass);
+
+        // Preference round-trip for Mode.CAR_DIALOGUE_V8 (id=3)
+        check(Mode.fromPreference(3, false) == Mode.CAR_DIALOGUE_V8, "V8 preference id=3 round-trip");
+        check(Mode.CAR_HIGHWAY.nextPreset() == Mode.CAR_DIALOGUE_V8, "V8 in nextPreset cycle");
+        System.out.printf(Locale.ROOT,
+                "V8 cross-source: -30dB -> %.2f dBFS, -16dB -> %.2f dBFS (spread=%.2f dB, postBass=%.2f dBFS)%n",
+                outQ, outH, spread, afterBass);
+    }
+
     public static void main(String[] args) throws Exception {
         exercise(Mode.CAR_BALANCED, 48000, 2, -19.2f, -17.3f, 5.0f, 8.2f);
         exercise(Mode.CAR_BALANCED, 44100, 1, -19.2f, -17.3f, 5.0f, 8.2f);
@@ -222,6 +288,7 @@ public final class AudioDynamicsHostTest {
         verifyCrossSourceConsistency(Mode.CAR_BALANCED);
         verifyCrossSourceConsistency(Mode.CAR_HIGHWAY);
         verifySidechainHpf();
+        verifyV8Engine();
         check(Mode.fromPreference(null, false) == Mode.OFF && Mode.fromPreference(null, true) == Mode.CAR_BALANCED,
                 "legacy off/on migration");
         check(Mode.fromPreference(2, false) == Mode.CAR_HIGHWAY && Mode.fromPreference(0, true) == Mode.OFF,

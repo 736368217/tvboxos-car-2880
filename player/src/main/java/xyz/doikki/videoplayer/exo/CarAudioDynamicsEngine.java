@@ -32,7 +32,8 @@ public final class CarAudioDynamicsEngine {
         ORIGINAL(-1, "原始声音", -19.0f, 0f, 0f, 0f, 0f, 0f, 0f, 250f, 900f, 0f),
         OFF(0, "关闭", -19.0f, 0f, 0f, 0f, 0f, 0f, 0f, 250f, 900f, 0f),
         CAR_BALANCED(1, "车载均衡", -19.0f, 16.5f, 6.0f, 0.34f, 3.5f, 0.35f, 3.5f, 250f, 900f, 18.0f),
-        CAR_HIGHWAY(2, "高速压缩", -17.5f, 18.0f, 6.0f, 0.40f, 4.2f, 0.45f, 4.5f, 200f, 750f, 19.5f);
+        CAR_HIGHWAY(2, "高速压缩", -17.5f, 18.0f, 6.0f, 0.40f, 4.2f, 0.45f, 4.5f, 200f, 750f, 19.5f),
+        CAR_DIALOGUE_V8(3, "智能人声", -18.0f, 17.5f, 6.0f, 0.34f, 3.5f, 0.35f, 3.5f, 220f, 850f, 19.0f);
 
         public final int id;
         public final String label;
@@ -65,6 +66,7 @@ public final class CarAudioDynamicsEngine {
                     case "0": return OFF;
                     case "1": return CAR_BALANCED;
                     case "2": return CAR_HIGHWAY;
+                    case "3": return CAR_DIALOGUE_V8;
                     default: break;
                 }
             }
@@ -72,7 +74,9 @@ public final class CarAudioDynamicsEngine {
         }
 
         public Mode nextPreset() {
-            return this == OFF ? CAR_BALANCED : this == CAR_BALANCED ? CAR_HIGHWAY : OFF;
+            return this == OFF ? CAR_BALANCED
+                    : this == CAR_BALANCED ? CAR_HIGHWAY
+                    : this == CAR_HIGHWAY ? CAR_DIALOGUE_V8 : OFF;
         }
     }
 
@@ -96,6 +100,7 @@ public final class CarAudioDynamicsEngine {
     private boolean gateOpen;
     private float[] scPrevX = new float[0];
     private float[] scPrevY = new float[0];
+    private final CarAudioV8Engine v8Engine = new CarAudioV8Engine();
 
     CarAudioDynamicsEngine() { reset(); }
 
@@ -110,6 +115,7 @@ public final class CarAudioDynamicsEngine {
         gateOpen = false;
         Arrays.fill(scPrevX, 0f);
         Arrays.fill(scPrevY, 0f);
+        if (v8Engine != null) v8Engine.reset();
     }
 
     /** Renderer-thread only. Process up to 10 ms, using one gain for every channel of a frame. */
@@ -123,6 +129,11 @@ public final class CarAudioDynamicsEngine {
             return 0f;
         }
 
+        if (mode == Mode.CAR_DIALOGUE_V8) {
+            lastGain = v8Engine.process(pcm, frames, channels, rate, userGain);
+            limiterGain = 1f;
+            return lastGain;
+        }
         boolean dynamics = mode != Mode.OFF && mode != Mode.ORIGINAL;
         if (!dynamics) {
             // Manual gain is a direct, state-free gain. Above 100% one block-wide scale keeps the
