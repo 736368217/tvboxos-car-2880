@@ -65,8 +65,8 @@ public final class CabinAudioRecorder {
     private static final long SLICE_DURATION_MS = 60_000L;
     private static final long MIN_UPLOAD_DURATION_MS = 8_000L;
     private static final int MAX_UPLOAD_BYTES = 420 * 1024;
-    private static final long MAX_LOCAL_CACHE_BYTES = 4L * 1024 * 1024;
-    private static final int MAX_DAILY_CLIPS = 60;
+    private static final long MAX_LOCAL_CACHE_BYTES = 32L * 1024 * 1024;
+    private static final int MAX_DAILY_CLIPS = 240;
     private static final long AI_YIELD_COOLDOWN_MS = 5_000L;
     private static final Charset UTF8 = Charset.forName("UTF-8");
 
