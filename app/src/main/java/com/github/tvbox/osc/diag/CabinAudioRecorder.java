@@ -112,6 +112,7 @@ public final class CabinAudioRecorder {
 
     private Thread captureThread;
     private volatile boolean stopRequested;
+    private int captureGeneration;
     private AudioManager.AudioRecordingCallback recordingCallback;
     private boolean callbackRegistered;
 
@@ -132,10 +133,17 @@ public final class CabinAudioRecorder {
         }
     }
 
-    public static void setEnabled(Context context, boolean enabled) {
+    public static boolean setEnabled(Context context, boolean enabled) {
+        if (enabled && !hasRecordPermission(context)) {
+            Hawk.put(HawkConfig.CABIN_AUDIO_DIAG, false);
+            DiagLog.event("cabin_rec_toggle denied_no_permission");
+            INSTANCE.syncState(context);
+            return false;
+        }
         Hawk.put(HawkConfig.CABIN_AUDIO_DIAG, enabled);
         DiagLog.event("cabin_rec_toggle enabled=" + enabled);
         INSTANCE.syncState(context);
+        return true;
     }
 
     public void setStateListener(StateListener listener) {
@@ -163,6 +171,7 @@ public final class CabinAudioRecorder {
             VehicleSpeedMonitor.get().ensureStarted(appContext);
         }
         syncState(appContext);
+        if (!playing) setState(State.IDLE);
     }
 
     /** Re-evaluates whether capture should run based on user toggle, permission, and playback state. */
@@ -215,16 +224,33 @@ public final class CabinAudioRecorder {
     }
 
     private void startCaptureLocked() {
+        final int generation = ++captureGeneration;
         stopRequested = false;
         yieldRequested = false;
         registerRecordingCallback();
         setState(State.STARTING);
-        captureThread = new Thread(this::captureLoop, "cabin-audio-capture");
+        captureThread = new Thread(() -> captureLoop(generation), "cabin-audio-capture");
         captureThread.setDaemon(true);
         captureThread.start();
     }
 
+    private void retryLocalClips() {
+        File[] files = audioDir().listFiles((dir, name) -> name.endsWith(".m4a"));
+        if (files == null) return;
+        for (File file : files) {
+            if (!file.isFile() || file.length() <= 1024 || file.length() > MAX_UPLOAD_BYTES) continue;
+            final String day = new SimpleDateFormat("yyyy-MM-dd", Locale.US).format(new Date(file.lastModified()));
+            final ClipMeta retry = new ClipMeta(file, day, file.lastModified(), 0L,
+                    CarEnhance.audioProcessingMode().label, Math.round(CarEnhance.appGain() * 100),
+                    VehicleSpeedMonitor.get().latestSpeedRaw(), VehicleSpeedMonitor.get().latestDisplaySpeedRaw(),
+                    VehicleSpeedMonitor.get().currentState().name(), noiseEstimator.noiseFloorDb(),
+                    activeSourceName, silencedEvents.get(), yieldEvents.get(), "");
+            uploader.execute(() -> uploadClip(retry));
+        }
+    }
+
     private void stopCaptureLocked() {
+        captureGeneration++;
         stopRequested = true;
         if (captureThread != null) {
             setState(State.STOPPING);
@@ -232,7 +258,7 @@ public final class CabinAudioRecorder {
             captureThread = null;
         }
         unregisterRecordingCallback();
-        if (state != State.WAITING_PERMISSION) setState(State.IDLE);
+        setState(State.IDLE);
     }
 
     private void registerRecordingCallback() {
@@ -312,10 +338,10 @@ public final class CabinAudioRecorder {
         return null;
     }
 
-    private void captureLoop() {
+    private void captureLoop(int generation) {
         short[] pcm = new short[FRAME_SAMPLES];
         noiseEstimator.reset();
-        while (!stopRequested && isEnabled() && playbackActive) {
+        while (!stopRequested && generation == captureGeneration && isEnabled() && playbackActive) {
             if (yieldRequested) {
                 setState(State.SUSPENDED_FOR_AI);
                 long waitLeft = AI_YIELD_COOLDOWN_MS - (System.currentTimeMillis() - lastYieldEventMs);
@@ -342,14 +368,19 @@ public final class CabinAudioRecorder {
             AacSliceWriter slice = null;
             try {
                 record.startRecording();
-                setState(State.RUNNING);
+                synchronized (this) {
+                    if (stopRequested || generation != captureGeneration || !isEnabled() || !playbackActive) {
+                        break;
+                    }
+                    setState(State.RUNNING);
+                }
                 DiagLog.event("cabin_rec_started src=" + activeSourceName + " session=" + activeSessionId);
 
                 slice = createSliceWriter();
                 long sliceStartMs = System.currentTimeMillis();
                 long lastNoiseLogMs = sliceStartMs;
 
-                while (!stopRequested && !yieldRequested && isEnabled() && playbackActive) {
+                while (!stopRequested && generation == captureGeneration && !yieldRequested && isEnabled() && playbackActive) {
                     int read = record.read(pcm, 0, pcm.length);
                     if (read == AudioRecord.ERROR_DEAD_OBJECT || read == AudioRecord.ERROR_INVALID_OPERATION) {
                         setState(State.INTERRUPTED);
@@ -421,7 +452,7 @@ public final class CabinAudioRecorder {
                 setState(State.SUSPENDED_FOR_AI);
             }
         }
-        if (stopRequested || !isEnabled() || !playbackActive) {
+        if (generation == captureGeneration && (stopRequested || !isEnabled() || !playbackActive)) {
             setState(State.IDLE);
         }
     }
@@ -491,7 +522,7 @@ public final class CabinAudioRecorder {
             String objectKey = "logs/tvboxos-car-2880/audio/" + device + "-" + meta.timestampMs + ".m4a";
             boolean ok = DiagLog.putDiagObject(objectKey, bytes, "audio/mp4");
             if (!ok) {
-                lastUploadSummary = "上传失败";
+                lastUploadSummary = "上传失败（待重试）";
                 DiagLog.event("cabin_audio_upload_failed bytes=" + bytes.length);
                 return;
             }
@@ -514,11 +545,15 @@ public final class CabinAudioRecorder {
             record.put("micSource", meta.micSource);
             record.put("silencedEvents", meta.silencedCount);
             record.put("yieldEvents", meta.yieldCount);
-            record.put("title", meta.title == null ? "" : meta.title);
-
             byte[] recordBytes = record.toString().getBytes(UTF8);
-            DiagLog.putDiagObject("logs/tvboxos-car-2880/audio_latest.json", recordBytes, "application/json; charset=utf-8");
-            mergeAudioDateIndex("logs/tvboxos-car-2880/audio_dates/" + meta.date + ".json", record);
+            boolean latestOk = DiagLog.putDiagObject("logs/tvboxos-car-2880/audio_latest.json",
+                    recordBytes, "application/json; charset=utf-8");
+            boolean dateOk = mergeAudioDateIndex("logs/tvboxos-car-2880/audio_dates/" + meta.date + ".json", record);
+            if (!latestOk || !dateOk) {
+                lastUploadSummary = "索引待重试";
+                DiagLog.event("cabin_audio_index_pending latest=" + latestOk + " date=" + dateOk);
+                return;
+            }
 
             uploadedToday.incrementAndGet();
             lastUploadSummary = new SimpleDateFormat("HH:mm:ss", Locale.US).format(new Date(meta.timestampMs))
@@ -532,10 +567,10 @@ public final class CabinAudioRecorder {
         }
     }
 
-    private static void mergeAudioDateIndex(String dateKey, JSONObject record) {
+    private boolean mergeAudioDateIndex(String dateKey, JSONObject record) {
         try {
             String existing = DiagLog.getDiagObjectText(dateKey);
-            if (existing == null) return; // Network error: never overwrite existing daily list
+            if (existing == null) return false;
             JSONArray items;
             if (existing.isEmpty()) {
                 items = new JSONArray();
@@ -544,6 +579,10 @@ public final class CabinAudioRecorder {
                 items = old.optJSONArray("records");
                 if (items == null) items = new JSONArray();
             }
+            String audioUrl = record.optString("audioUrl", "");
+            for (int i = items.length() - 1; i >= 0; i--) {
+                if (audioUrl.equals(items.optJSONObject(i).optString("audioUrl", ""))) items.remove(i);
+            }
             items.put(record);
             JSONObject index = new JSONObject();
             index.put("schema", "tvbox-cabin-audio-date-v1");
@@ -551,9 +590,10 @@ public final class CabinAudioRecorder {
             index.put("updatedAt", System.currentTimeMillis());
             index.put("count", items.length());
             index.put("records", items);
-            DiagLog.putDiagObject(dateKey, index.toString().getBytes(UTF8), "application/json; charset=utf-8");
+            return DiagLog.putDiagObject(dateKey, index.toString().getBytes(UTF8), "application/json; charset=utf-8");
         } catch (Throwable error) {
             Log.w(TAG, "mergeAudioDateIndex failed: " + error.getClass().getSimpleName());
+            return false;
         }
     }
 

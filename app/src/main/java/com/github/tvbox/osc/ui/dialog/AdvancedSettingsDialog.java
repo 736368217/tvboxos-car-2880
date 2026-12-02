@@ -116,11 +116,12 @@ public class AdvancedSettingsDialog extends SettingSheetDialog {
                 "播放时自动录制 60s AAC 分片上云并观测车内底噪（AI/通话时自动让行，默认关）",
                 com.github.tvbox.osc.diag.CabinAudioRecorder.get().statusSummary(), v -> {
             if (!cabinRec) {
-                com.github.tvbox.osc.diag.CabinAudioRecorder.setEnabled(getContext(), true);
-                if (!com.github.tvbox.osc.diag.CabinAudioRecorder.hasRecordPermission(getContext()) && owner != null) {
-                    ActivityCompat.requestPermissions(owner, new String[]{Manifest.permission.RECORD_AUDIO}, 1041);
-                    Toast.makeText(getContext(), "请授予麦克风权限后开始播放自动录音", Toast.LENGTH_LONG).show();
-                } else {
+                if (!com.github.tvbox.osc.diag.CabinAudioRecorder.hasRecordPermission(getContext())) {
+                    if (owner != null) {
+                        ActivityCompat.requestPermissions(owner, new String[]{Manifest.permission.RECORD_AUDIO}, 1041);
+                        Toast.makeText(getContext(), "请授予麦克风权限后再次开启自动录音", Toast.LENGTH_LONG).show();
+                    }
+                } else if (com.github.tvbox.osc.diag.CabinAudioRecorder.setEnabled(getContext(), true)) {
                     Toast.makeText(getContext(), "已开启播放自动录音上云（退出播放即停）", Toast.LENGTH_SHORT).show();
                 }
             } else {

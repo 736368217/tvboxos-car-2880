@@ -4,7 +4,8 @@ import android.content.Context;
 import android.content.pm.PackageManager;
 import android.os.Build;
 import android.util.Log;
-
+import com.github.tvbox.osc.util.HawkConfig;
+import com.orhanobut.hawk.Hawk;
 import java.lang.reflect.InvocationHandler;
 import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
@@ -68,6 +69,10 @@ public final class VehicleSpeedMonitor {
     /** Idempotent start; safe to call when playback starts or from Settings. */
     public synchronized void ensureStarted(Context context) {
         if (context == null) return;
+        if (!Hawk.get(HawkConfig.VEHICLE_SPEED_DIAG, true)) {
+            stopInternal(State.INIT, "disabled");
+            return;
+        }
         Context app = context.getApplicationContext();
         if (!hasPermission(app, PERM_CAR_SPEED)) {
             stopInternal(State.NO_PERMISSION, "missing CAR_SPEED");
