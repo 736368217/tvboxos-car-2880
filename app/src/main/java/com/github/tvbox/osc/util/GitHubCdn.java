@@ -170,21 +170,41 @@ public final class GitHubCdn {
     private static String kind(String origin) {
         return URI.create(origin).getHost().equals("api.github.com") ? "api" : "file";
     }
+    /** Direct failure cooldown: reuse the proven mirror directly instead of re-waiting on dead direct. */
+    private static final long DIRECT_COOLDOWN_MS = 30L * MINUTE;
+
+    public boolean directAvailable(String origin) {
+        return readLong(KEY + "direct:" + kind(origin) + ":until") <= clock.now();
+    }
+    public synchronized void directSuccess(String origin) {
+        store.put(KEY + "direct:" + kind(origin) + ":until", "0");
+    }
+    public synchronized void directFailure(String origin) {
+        store.put(KEY + "direct:" + kind(origin) + ":until", String.valueOf(clock.now() + DIRECT_COOLDOWN_MS));
+    }
+
     /** Snapshot at request start; disabled nodes are checked again before each actual attempt. */
     public List<String> candidates(String input) {
         String origin = canonical(input);
         if (origin == null) return Collections.singletonList(input);
-        List<String> out = new ArrayList<>();
-        // Direct first: on a working network (or with a proxy) this is the fastest path and keeps
-        // pre-acceleration behaviour. Mirrors are only a rescue route when direct fails.
-        out.add(origin);
+        List<String> mirrors = new ArrayList<>();
         String preferred = store.get(KEY + "preferred:" + kind(origin));
         Node first = node(preferred);
-        if (first != null && available(first.host, origin)) out.add(first.apply(origin));
+        if (first != null && available(first.host, origin)) mirrors.add(first.apply(origin));
         for (Node n : NODES) {
-            if (out.size() > MAX_MIRROR_ATTEMPTS) break;
+            if (mirrors.size() >= MAX_MIRROR_ATTEMPTS) break;
             if (n == first || !available(n.host, origin)) continue;
-            out.add(n.apply(origin));
+            mirrors.add(n.apply(origin));
+        }
+        List<String> out = new ArrayList<>(mirrors.size() + 1);
+        if (directAvailable(origin) || mirrors.isEmpty()) {
+            // Direct healthy (or no mirror available): try direct first, mirrors as rescue.
+            out.add(origin);
+            out.addAll(mirrors);
+        } else {
+            // Direct recently failed: stick to the proven working mirror first; keep direct as last resort.
+            out.addAll(mirrors);
+            out.add(origin);
         }
         return out;
     }

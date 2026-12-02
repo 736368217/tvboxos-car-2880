@@ -93,17 +93,21 @@ public class ExoPlayer extends ExoMediaPlayer {
 
     public ExoPlayer(Context context) {
         super(context);
+        // 车载移动网络预缓冲：拉高到 90s-240s（上限 160 MiB）抗基站切换/高架抖动，同时缩短起播与卡顿恢复门限。
         setLoadControl(new DefaultLoadControl.Builder()
                 .setBufferDurationsMs(
-                        DefaultLoadControl.DEFAULT_MIN_BUFFER_MS,
-                        DefaultLoadControl.DEFAULT_MAX_BUFFER_MS,
-                        DefaultLoadControl.DEFAULT_BUFFER_FOR_PLAYBACK_MS,
-                        DefaultLoadControl.DEFAULT_BUFFER_FOR_PLAYBACK_AFTER_REBUFFER_MS)
+                        90_000,
+                        240_000,
+                        1_500,
+                        3_000)
+                .setTargetBufferBytes(160 * 1024 * 1024)
+                .setPrioritizeTimeOverSizeThresholds(false)
+                .setBackBuffer(30_000, false)
                 .build());
         setRenderersFactory(buildRenderersFactory(context, this));
         memory = AudioTrackMemory.getInstance(context);
         setAudioUsageMedia(readBool(com.github.tvbox.osc.util.HawkConfig.AUDIO_USAGE_MEDIA, true));
-        LOG.i("echo-exo-low-memory-load-control");
+        LOG.i("echo-exo-car-prebuffer-load-control min=90s max=240s cap=160MB back=30s");
     }
 
     private static boolean readBool(String key, boolean fallback) {

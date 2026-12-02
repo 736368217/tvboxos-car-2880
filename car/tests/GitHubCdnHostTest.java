@@ -35,6 +35,13 @@ public final class GitHubCdnHostTest {
         eq(first.get(0), raw, "direct route is tried first");
         policy.success("gh-proxy.com", raw);
         check(policy.candidates(raw).get(1).startsWith("https://gh-proxy.com/"), "successful mirror is the first rescue");
+        policy.directFailure(raw);
+        check(!policy.directAvailable(raw), "direct failure enters 30m cooldown");
+        check(policy.candidates(raw).get(0).startsWith("https://gh-proxy.com/"), "during direct cooldown sticky preferred mirror is tried first");
+        eq(policy.candidates(raw).get(policy.candidates(raw).size() - 1), raw, "direct kept as last-resort fallback during cooldown");
+        now[0] += 30L * 60_000L + 1;
+        check(policy.directAvailable(raw), "direct re-eligible after 30m cooldown");
+        eq(policy.candidates(raw).get(0), raw, "direct tried first again after cooldown expires");
         policy.failure("gh-proxy.com", raw, 404, false);
         check(policy.available("gh-proxy.com", raw), "resource 404 doesn't blacklist service");
         policy.failure("gh-proxy.com", raw, 0, false);

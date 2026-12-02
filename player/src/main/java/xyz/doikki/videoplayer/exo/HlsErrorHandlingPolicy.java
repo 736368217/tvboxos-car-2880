@@ -14,10 +14,12 @@ import com.google.android.exoplayer2.upstream.LoadErrorHandlingPolicy;
  */
 public class HlsErrorHandlingPolicy extends DefaultLoadErrorHandlingPolicy {
 
-    private static final long RETRY_DELAY_MS = 500;  // 重试延迟500毫秒
+    private static final long RETRY_DELAY_MS = 500;  // 首次重试延迟500毫秒
+    private static final long MAX_RETRY_DELAY_MS = 3_000;  // 弱网退避上限3秒
+    private static final int CAR_MIN_LOADABLE_RETRY_COUNT = 6;  // 车机弱网容忍6次瞬断重试
 
     public HlsErrorHandlingPolicy() {
-        super();
+        super(CAR_MIN_LOADABLE_RETRY_COUNT);
     }
 
     @Override
@@ -34,6 +36,10 @@ public class HlsErrorHandlingPolicy extends DefaultLoadErrorHandlingPolicy {
         }
         long retryDelayMs = super.getRetryDelayMsFor(loadErrorInfo);
         // 保留默认不可重试异常分类，重试次数由默认错误暴露阈值控制。
-        return isMediaChunk && retryDelayMs != C.TIME_UNSET ? RETRY_DELAY_MS : retryDelayMs;
+        if (isMediaChunk && retryDelayMs != C.TIME_UNSET) {
+            long backoff = Math.min(MAX_RETRY_DELAY_MS, RETRY_DELAY_MS * Math.max(1, loadErrorInfo.errorCount));
+            return backoff;
+        }
+        return retryDelayMs;
     }
 }
