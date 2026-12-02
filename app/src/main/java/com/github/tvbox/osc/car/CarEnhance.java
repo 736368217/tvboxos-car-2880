@@ -98,7 +98,7 @@ public final class CarEnhance {
     }
     /** Persist the user-facing three-mode choice and immediately update the active EXO sink. */
     public static void setAudioProcessingMode(Mode mode) {
-        Mode selected = mode == Mode.CAR_BALANCED || mode == Mode.CAR_HIGHWAY ? mode : Mode.ORIGINAL;
+        Mode selected = (mode == Mode.CAR_BALANCED || mode == Mode.CAR_HIGHWAY || mode == Mode.CAR_DIALOGUE_V8) ? mode : Mode.ORIGINAL;
         if (selected == Mode.ORIGINAL) {
             audioEnhancement = false;
             Hawk.put(HawkConfig.AUDIO_ENHANCEMENT, false);

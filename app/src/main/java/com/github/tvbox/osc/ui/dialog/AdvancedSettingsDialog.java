@@ -37,7 +37,7 @@ public class AdvancedSettingsDialog extends SettingSheetDialog {
         clearRows();
         final Activity owner = ownerActivity();
 
-        addRow("增强音量", "原始声音、车载均衡或高速压缩", CarEnhance.audioProcessingMode().label, v ->
+        addRow("增强音量", "原始声音、车载均衡、高速压缩或智能人声(V8)", CarEnhance.audioProcessingMode().label, v ->
                 new AudioModeDialog(getContext(), CarEnhance.audioProcessingMode(), mode -> {
                     CarEnhance.setAudioProcessingMode(mode);
                     notifyChanged();
