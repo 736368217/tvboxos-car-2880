@@ -18,9 +18,13 @@ import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.ByteArrayInputStream;
 import java.io.InputStreamReader;
-import java.io.OutputStream;
-import java.net.HttpURLConnection;
-import java.net.URL;
+import com.github.tvbox.osc.util.OkGoHelper;
+
+import okhttp3.MediaType;
+import okhttp3.OkHttpClient;
+import okhttp3.Request;
+import okhttp3.RequestBody;
+import okhttp3.Response;
 import java.nio.charset.Charset;
 import java.security.MessageDigest;
 import java.text.SimpleDateFormat;
@@ -75,7 +79,7 @@ public final class DiagLog {
     /** R2 发布通道复用同一域名：历史批次与公开索引都放在日志前缀下。 */
     private static final String R2_BASE = "https://dl.736.de5.net/";
     private static final String PRODUCT = "tvbox";
-    private static final String CLIENT_VERSION = "diag-public-r102";
+    private static final String CLIENT_VERSION = "diag-public-r103";
     /** 只写令牌，构建期由 car/ci/upload-token.txt 注入；仓库与源码里没有明文。 */
     private static final String UPLOAD_TOKEN = com.github.tvbox.osc.BuildConfig.UPLOAD_TOKEN;
     private static final String LATEST_OBJECT = "logs/tvboxos-car-2880/latest.json";
@@ -117,7 +121,10 @@ public final class DiagLog {
     private static volatile long startMs;
     private static volatile long lastUploadMs;
     private static volatile long lastAttemptMs;
+    private static volatile String lastError = "";
     private static volatile boolean drainNow;
+    private static volatile OkHttpClient cachedBaseClient;
+    private static volatile OkHttpClient cachedDiagClient;
     /** 已成功上传到的位置，格式 {@code <partIndex>:<byteOffset>}；真值以 cursor.txt 为准。 */
     private static volatile String cursor = "";
 
@@ -171,8 +178,10 @@ public final class DiagLog {
         if (app == null) return "未启动";
         String last = lastUploadMs <= 0 ? "尚未上传" : new SimpleDateFormat("MM-dd HH:mm:ss", Locale.US)
                 .format(new Date(lastUploadMs));
-        return String.format(Locale.US, "v2 · 设备 %s · 本地 %.1f MB · 上次 %s",
-                deviceId, totalBytes() / 1024.0 / 1024.0, last);
+        String err = lastError;
+        String suffix = (err == null || err.isEmpty()) ? "" : (" · 异常 " + err);
+        return String.format(Locale.US, "v2 · 设备 %s · 本地 %.1f MB · 上次 %s%s",
+                deviceId, totalBytes() / 1024.0 / 1024.0, last, suffix);
     }
 
     /**
@@ -466,29 +475,38 @@ public final class DiagLog {
         }
     }
 
+    /** 复用 App 的 OkHttpClient（含 DoH CustomDns 与代理配置），避免国内蜂窝直连原生 DNS 超时。 */
+    private static OkHttpClient httpClient() {
+        OkHttpClient base = OkGoHelper.getDefaultClient();
+        if (base != null && base == cachedBaseClient && cachedDiagClient != null) {
+            return cachedDiagClient;
+        }
+        OkHttpClient.Builder builder = (base != null ? base.newBuilder() : new OkHttpClient.Builder())
+                .connectTimeout(10, TimeUnit.SECONDS)
+                .readTimeout(20, TimeUnit.SECONDS)
+                .writeTimeout(20, TimeUnit.SECONDS);
+        OkHttpClient client = builder.build();
+        cachedBaseClient = base;
+        cachedDiagClient = client;
+        return client;
+    }
+
     /** 写公开对象，行车弱网遇瞬时 DNS/连接抖动自动退避重试一次。 */
     private static boolean putPublicObject(String objectKey, byte[] data, String contentType) {
+        MediaType mediaType = MediaType.parse(contentType);
         for (int attempt = 0; attempt < 2; attempt++) {
-            HttpURLConnection connection = null;
-            try {
-                URL url = new URL(R2_BASE + objectKey);
-                connection = (HttpURLConnection) url.openConnection();
-                connection.setRequestMethod("PUT");
-                connection.setConnectTimeout(10_000);
-                connection.setReadTimeout(20_000);
-                connection.setDoOutput(true);
-                connection.setFixedLengthStreamingMode(data.length);
-                connection.setRequestProperty("Content-Type", contentType);
-                connection.setRequestProperty("Cache-Control", "no-cache");
-                connection.setRequestProperty("X-Upload-Token", UPLOAD_TOKEN);
-                try (OutputStream out = connection.getOutputStream()) {
-                    out.write(data);
-                }
-                if (connection.getResponseCode() == 200) return true;
+            Request request = new Request.Builder()
+                    .url(R2_BASE + objectKey)
+                    .put(RequestBody.create(mediaType, data))
+                    .header("Cache-Control", "no-cache")
+                    .header("X-Upload-Token", UPLOAD_TOKEN)
+                    .build();
+            try (Response response = httpClient().newCall(request).execute()) {
+                if (response.code() == 200) return true;
+                lastError = "idx-http-" + response.code();
             } catch (Throwable error) {
+                lastError = "idx-" + error.getClass().getSimpleName();
                 Log.w(TAG, "public object exception=" + error.getClass().getSimpleName() + " try=" + (attempt + 1));
-            } finally {
-                if (connection != null) connection.disconnect();
             }
             if (attempt == 0) sleep(1500L);
         }
@@ -500,17 +518,15 @@ public final class DiagLog {
             throws org.json.JSONException {
         JSONArray records = null;
         for (int attempt = 0; attempt < 2; attempt++) {
-            HttpURLConnection connection = null;
-            try {
-                URL readUrl = new URL(R2_BASE + dateKey + "?ts=" + System.currentTimeMillis());
-                connection = (HttpURLConnection) readUrl.openConnection();
-                connection.setRequestMethod("GET");
-                connection.setConnectTimeout(10_000);
-                connection.setReadTimeout(20_000);
-                connection.setRequestProperty("Cache-Control", "no-cache");
-                int code = connection.getResponseCode();
-                if (code == 200) {
-                    JSONObject old = new JSONObject(readAll(connection.getInputStream()));
+            Request request = new Request.Builder()
+                    .url(R2_BASE + dateKey + "?ts=" + System.currentTimeMillis())
+                    .get()
+                    .header("Cache-Control", "no-cache")
+                    .build();
+            try (Response response = httpClient().newCall(request).execute()) {
+                int code = response.code();
+                if (code == 200 && response.body() != null) {
+                    JSONObject old = new JSONObject(response.body().string());
                     records = old.optJSONArray("records");
                     if (records == null) records = new JSONArray();
                     break;
@@ -518,10 +534,10 @@ public final class DiagLog {
                     records = new JSONArray();
                     break;
                 }
+                lastError = "date-http-" + code;
             } catch (Throwable error) {
+                lastError = "date-" + error.getClass().getSimpleName();
                 Log.w(TAG, "read date index exception=" + error.getClass().getSimpleName() + " try=" + (attempt + 1));
-            } finally {
-                if (connection != null) connection.disconnect();
             }
             if (attempt == 0) sleep(1500L);
         }
@@ -762,29 +778,23 @@ public final class DiagLog {
             clearPending();
             return;
         }
-        HttpURLConnection connection = null;
         String objectKey = "logs/tvboxos-car-2880/" + deviceId + "-" + batch + ".json.gz";
-        try {
-            URL url = new URL(R2_BASE + objectKey);
-            connection = (HttpURLConnection) url.openConnection();
-            connection.setRequestMethod("PUT");
-            connection.setConnectTimeout(10_000);
-            connection.setReadTimeout(20_000);
-            connection.setDoOutput(true);
-            connection.setFixedLengthStreamingMode(body.length);
-            // 对象原样存 gzip：R2 不解压，回读时本地 gunzip 即可。
-            connection.setRequestProperty("Content-Type", "application/gzip");
-            connection.setRequestProperty("X-Upload-Token", UPLOAD_TOKEN);
-            try (OutputStream out = connection.getOutputStream()) {
-                out.write(body);
-            }
-            int code = connection.getResponseCode();
+        Request request = new Request.Builder()
+                .url(R2_BASE + objectKey)
+                .put(RequestBody.create(MediaType.parse("application/gzip"), body))
+                .header("X-Upload-Token", UPLOAD_TOKEN)
+                .build();
+        try (Response response = httpClient().newCall(request).execute()) {
+            int code = response.code();
             if (code != 200) {
+                lastError = "http-" + code;
                 Log.w(TAG, "upload rejected code=" + code + " batch kept=" + batch);
                 return;  // pending 保留，下次原样重发
             }
             // 批次已经落盘成功后，更新无令牌公开索引；失败只影响索引，不回滚已上传批次。
-            if (!publishLatestIndex(body, objectKey)) {
+            if (publishLatestIndex(body, objectKey)) {
+                lastError = "";
+            } else {
                 Log.w(TAG, "latest index update failed key=" + objectKey);
             }
             // R2 不回业务字段：200 即落盘，推进游标并清 pending。
@@ -797,10 +807,9 @@ public final class DiagLog {
             // 这一批读满说明还有积压：下一个 tick 立即续传。
             if (body.length >= MAX_RAW_LOG_BYTES / 2) drainNow = true;
         } catch (Throwable error) {
+            lastError = error.getClass().getSimpleName();
             Log.w(TAG, "upload failed: " + error.getClass().getSimpleName()
                     + " batch kept=" + batch);
-        } finally {
-            if (connection != null) connection.disconnect();
         }
         if (!force) lastAttemptMs = System.currentTimeMillis();
     }

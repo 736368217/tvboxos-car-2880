@@ -29,10 +29,10 @@ import java.util.Arrays;
  */
 public final class CarAudioDynamicsEngine {
     public enum Mode {
-        ORIGINAL(-1, "原始声音", -21.5f, 0f, 0f, 0f, 0f, 0f, 0f, 250f, 900f, 0f),
-        OFF(0, "关闭", -21.5f, 0f, 0f, 0f, 0f, 0f, 0f, 250f, 900f, 0f),
-        CAR_BALANCED(1, "车载均衡", -21.5f, 11.5f, 6.0f, 0.30f, 3.0f, 0.35f, 3.5f, 250f, 900f, 13.5f),
-        CAR_HIGHWAY(2, "高速压缩", -19.5f, 13.0f, 6.0f, 0.38f, 4.0f, 0.45f, 4.5f, 200f, 750f, 15.5f);
+        ORIGINAL(-1, "原始声音", -19.0f, 0f, 0f, 0f, 0f, 0f, 0f, 250f, 900f, 0f),
+        OFF(0, "关闭", -19.0f, 0f, 0f, 0f, 0f, 0f, 0f, 250f, 900f, 0f),
+        CAR_BALANCED(1, "车载均衡", -19.0f, 16.5f, 6.0f, 0.34f, 3.5f, 0.35f, 3.5f, 250f, 900f, 18.0f),
+        CAR_HIGHWAY(2, "高速压缩", -17.5f, 18.0f, 6.0f, 0.40f, 4.2f, 0.45f, 4.5f, 200f, 750f, 19.5f);
 
         public final int id;
         public final String label;
@@ -79,10 +79,11 @@ public final class CarAudioDynamicsEngine {
     /** Measured on the B01: -1.5 dBFS with 0.2-0.4% THD, i.e. the lossless ceiling. */
     public static final float SAMPLE_PEAK_CEILING = 0.841395f;
     private static final float GATE_DB = -48f;
-    private static final float PROGRAM_GATE_DB = -38f;
+    private static final float PROGRAM_GATE_DB = -42f;
     private static final float PROGRAM_BOOTSTRAP_MS = 3000f;
     private static final float PROGRAM_FAST_MS = 1200f;
-    private static final float PROGRAM_SLOW_MS = 10000f;
+    private static final float PROGRAM_ATTACK_MS = 18000f;
+    private static final float PROGRAM_RELEASE_MS = 6000f;
     private static final float DEADBAND_DB = 2.0f;
     private static final float ANTI_SIGH_BELOW_TARGET_DB = 12.0f;
     private static final float ANTI_SIGH_TAPER_SPAN_DB = 6.0f;
@@ -99,8 +100,8 @@ public final class CarAudioDynamicsEngine {
     CarAudioDynamicsEngine() { reset(); }
 
     void reset() {
-        envDb = -21.5f;
-        programDb = -21.5f;
+        envDb = -19.0f;
+        programDb = -19.0f;
         programActiveMs = 0f;
         lastGain = 1f;
         limiterGain = 1f;
@@ -179,7 +180,9 @@ public final class CarAudioDynamicsEngine {
                 if (programActiveMs == 0f) {
                     programDb = rmsDb;
                 } else {
-                    float progTc = programActiveMs < PROGRAM_BOOTSTRAP_MS ? PROGRAM_FAST_MS : PROGRAM_SLOW_MS;
+                    float progTc = programActiveMs < PROGRAM_BOOTSTRAP_MS
+                            ? PROGRAM_FAST_MS
+                            : (rmsDb > programDb ? PROGRAM_ATTACK_MS : PROGRAM_RELEASE_MS);
                     programDb = follow(programDb, rmsDb, ms, progTc);
                 }
                 programActiveMs += ms;
