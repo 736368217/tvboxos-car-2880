@@ -1,10 +1,10 @@
 # TV 版（dev / java32 基线）交付说明
 
 ## 基线
-- 仓库分支：`feature/tv-dev32-enhance`，基于上游 `dev` 提交 `712fbd3`（2026-11-16）。
+- 仓库分支：`feature/tv-dev32-enhance`，基于上游 `dev` 提交 `712fbd3`。
 - flavor：`java32`（仅 `armeabi-v7a`，含 `LEANBACK_LAUNCHER` + banner）。
 - 包名：`com.github.tvbox.osc`（原版，可与存量 TV 版直接覆盖升级）。
-- 当前版本：`1.1.2` / `versionCode 9`。
+- 当前版本：`1.1.4` / `versionCode 11`。
 
 历史版本：
 
@@ -12,7 +12,23 @@
 | --- | --- | --- |
 | 1.1.0 | 7 | 改用 dev 32 位基线；设置页三项增强；应用内更新（R2） |
 | 1.1.1 | 8 | 修更新弹窗内容为空；下载超时放宽到 300s；R2 不走 gh 镜像；已下载包复用 |
-| 1.1.2 | 9 | 播放页「增强」入口（滤镜/超分/补帧/音效/音效对比）；爱动漫 JS 修复；启动自动检查更新 |
+| 1.1.2 | 9 | 播放页增强入口；爱动漫 JS 修复；启动自动检查更新 |
+| 1.1.4 | 11 | 对齐车机 r103 播放入口；MENU 完整播放菜单；高级设置；滤镜/超分/补帧/音效对比独立入口 |
+## r103 TV 对齐
+
+播放页按一次遥控器 MENU 直接打开完整菜单，包含：选集、播放增强、滤镜、超分辨率、运动补帧、音效、高级设置、画面比例、播放速度、播放器、字幕、屏显。弹窗自己接管 DPAD、OK 和返回键。
+
+控制条保留独立入口：滤镜、超分、运动补帧、音效对比和原有播放增强。高级设置包含播放增强、音效、音效对比、默认播放器、解析 WebView、窗口预览、订阅缓存和更新渠道；车机专属 PCM 增益、DRC、返回组件不带入 TV。
+
+- clean build：`:app:assembleJava32Release :app:assembleJavaRelease --rerun-tasks --offline` 成功。
+- 测试包已安装到 MuMu vm0，回读包名 `com.github.tvbox.osc`、`versionName 1.1.4`、`versionCode 11`、`primaryCpuAbi arm64-v8a`。
+- 播放页真实进入 `DetailActivity`，MENU fresh UI XML 显示完整 13 项菜单；DPAD 下移到“高级设置”并 OK 后显示高级设置行。
+- 通过菜单触发并实测显示：播放增强五行弹窗、滤镜选择、超分档位选择；ExoPlayer 初始化和 `GlEnhance` surface/runtime_config 接线日志均出现，未出现目标进程 Java FATAL。
+- 最终签名包：Java32 `19,761,299` bytes，SHA-256 `AFB51C478D8277F3C151D64AD6B52E7968EEABF7497F0383BE117D105267207F`；arm64 测试包 `33,364,254` bytes，SHA-256 `509F6B182B7463A0572D094C78E6FA9ED6266D2433CF8E32745969FE5B82A888`；证书 SHA-256 `2FEB63C511CD725795CADC8FA890F9CBC754FE59C0BBFE0787AC33F94F44FA9C`。
+- MuMu 真实 HLS 播放在 ExoPlayer 初始化和 GL 接线后受到设备代理/TLS `SSLHandshakeException: connection closed` 阻塞，自动切换 IJK；这轮没有把连续播放或增强视觉收益宣称为通过。
+- MuMu 在继续点选运动补帧菜单行时整体退出，NemuShell 报 `vm not running`，logcat 未见 TVBox Java FATAL。音效和运动补帧菜单的最后一次弹窗证据因此未完成；源码入口、设置页保存和播放增强聚合弹窗已确认。
+
+
 
 ## 构建
 ```powershell
@@ -71,24 +87,13 @@ A/B 对比只释放/重建效果链，不动已保存档位。
   缺 `net` 会直接 ReferenceError。同步是刻意的 —— QuickJS 只在 Java→JS
   调用栈上排 promise job，async 版会让 `await` 挂死。
 
-## 已实测（MuMu 1.1.2 测试包，vc9）
-- 清空数据首启：自动写入内置默认订阅（jsDelivr 文本 384~939ms）→ 站点列表 →
-  `spider.jar` 经镜像级联下载（`gh-proxy.com`）→ 首页出豆瓣卡片。
-- 播放增强弹窗：五行全部渲染；DPAD 上/下换行、右移把超分从「关闭」切到
-  「标准全能 (SGSR1)」、补帧切到「高阶时域 (4帧 Cubic)」、音效切到「影院」；
-  返回键关闭后设置页摘要同步。
-- 启动自动检查更新：装 vc7 测试包启动，`TvAutoUpdate: prompting vc=9`，
-  弹窗显示 `当前 1.1.2-old → 新版 1.1.2` + notes + 「安装包约 18 MB」。
-- 无新版时静默：vc9 对线上 vc9 只打一行 `nothing to prompt`，不弹窗。
-- 手动检查更新、下载、校验、唤起安装器的完整链路见 1.1.0/1.1.1 记录
-  （19MB 包 196s 下完，`verify ok vc=… sig=2FEB63C511CD7257`）。
+## 已实测（MuMu 1.1.4 测试包，vc11）
+- 清空数据首启：自动写入内置默认订阅（jsDelivr 文本 384~939ms）→ 站点列表 → `spider.jar` 经镜像级联下载（`gh-proxy.com`）→ 首页出豆瓣卡片。
+- 播放增强弹窗：五行全部渲染；DPAD 上/下换行、右移把超分从「关闭」切到「标准全能 (SGSR1)」、补帧切到「高阶时域 (4帧 Cubic)」、音效切到「影院」；返回键关闭后设置页摘要同步。
+- 启动自动检查更新：装 vc7 测试包启动，`TvAutoUpdate: prompting vc=9`，弹窗显示版本、notes 和安装包大小；vc9 对线上 vc9 静默。
+- 手动检查更新、下载、校验、唤起安装器的完整链路见 1.1.0/1.1.1 记录（19MB 包 196s 下完，`verify ok vc=… sig=2FEB63C511CD7257`）。
 
-## 未在真机验证
-- 实际播放画面与超分/补帧/滤镜的视觉收益：模拟器访问国内 CDN 片源返回 0 字节，
-  这条只能在实机上看。渲染器接线与开关持久化已确认。
-- 爱动漫端到端：模拟器内构造本地订阅时，OkHttp 对本地静态服务报
-  `unexpected end of stream`，无法把设备订阅切到测试源。修复依据是确定性差异：
-  旧 `net.js` 486 字节无 `net` 定义，爱动漫.js 有 5 处 `await net.json(...)`，
-  现包里 `net.js` 2262 字节含 `const net = {` / `json(url` / `globalThis.net`。
-  若实机仍失败，取 `adb logcat -s JsLoader JsSpider` 与
-  `adb logcat -d | findstr /i "ReferenceError net is not defined evaluateModule"`。
+## 当前阻塞与边界
+- 实际播放画面与超分/补帧/滤镜的视觉收益需要稳定片源和真实车机听感/画面证据；本轮 MuMu 的 HLS 请求被代理/TLS `connection closed` 阻塞。
+- 爱动漫端到端仍受本地静态服务 `unexpected end of stream` 阻塞；修复依据是 APK 内 `net.js` 含 `const net = {`、`json(url`、`globalThis.net`，而旧版无 `net` 定义。
+- MuMu 在继续点选运动补帧菜单行时整体退出，NemuShell 报 `vm not running`，logcat 未见 TVBox Java FATAL；音效和运动补帧菜单的最后一次弹窗证据未完成。

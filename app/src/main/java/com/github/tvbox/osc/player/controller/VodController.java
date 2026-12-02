@@ -42,6 +42,8 @@ import com.github.tvbox.osc.subtitle.widget.SimpleSubtitleView;
 import com.google.android.exoplayer2.ui.SubtitleView;
 import com.github.tvbox.osc.ui.adapter.ParseAdapter;
 import com.github.tvbox.osc.ui.adapter.SelectDialogAdapter;
+import com.github.tvbox.osc.ui.dialog.AdvancedSettingsDialog;
+import com.github.tvbox.osc.ui.dialog.PlaybackMenuDialog;
 import com.github.tvbox.osc.ui.dialog.SelectDialog;
 import com.github.tvbox.osc.util.FastClickCheckUtil;
 import com.github.tvbox.osc.util.DanmuHelper;
@@ -98,22 +100,19 @@ public class VodController extends BaseController {
             if (!isBottomVisible()) mTopRoot1.setVisibility(GONE);
         }
     };
-
     public VodController(@NonNull @NotNull Context context) {
         super(context);
         mHandlerCallback = new HandlerCallback() {
             @Override
             public void callback(Message msg) {
                 switch (msg.what) {
-                    case 1000: { // seek 刷新
+                    case 1000:
                         mProgressRoot.setVisibility(VISIBLE);
                         break;
-                    }
-                    case 1001: { // seek 关闭
+                    case 1001:
                         mProgressRoot.setVisibility(GONE);
                         break;
-                    }
-                    case 1002: { // 显示底部菜单
+                    case 1002:
                         updateDanmuSearchUiBtn();
                         hidePauseRoot();
                         mPlayTitle.setVisibility(GONE);
@@ -121,19 +120,17 @@ public class VodController extends BaseController {
                         mTopRoot1.setVisibility(VISIBLE);
                         mTopRoot2.setVisibility(VISIBLE);
                         mPlayLoadNetSpeedRightTop.setVisibility(VISIBLE);
-                        if(Hawk.get(HawkConfig.SCREEN_DISPLAY,GONE)==GONE){
+                        if (Hawk.get(HawkConfig.SCREEN_DISPLAY, GONE) == GONE) {
                             tv_screen_display.setVisibility(VISIBLE);
                             seekTime.setVisibility(VISIBLE);
                             mPlayPauseTime.setVisibility(VISIBLE);
-                        }else {
+                        } else {
                             net_play_speed.setVisibility(GONE);
                         }
-                        boolean isPortrait = getResources().getConfiguration().orientation == Configuration.ORIENTATION_PORTRAIT;
-                        backBtn.setVisibility(ScreenUtils.isTv(context) || isPortrait ? INVISIBLE : VISIBLE);
+                        backBtn.setVisibility(INVISIBLE);
                         showLockView();
                         break;
-                    }
-                    case 1003: { // 隐藏底部菜单
+                    case 1003:
                         mBottomRoot.setVisibility(GONE);
                         mTopRoot1.setVisibility(GONE);
                         mPlayLoadNetSpeedRightTop.setVisibility(GONE);
@@ -144,32 +141,24 @@ public class VodController extends BaseController {
                             hidePauseRoot();
                             mPlayTitle.setVisibility(GONE);
                         }
-                        if(Hawk.get(HawkConfig.SCREEN_DISPLAY,GONE)==GONE){
-                            tv_screen_display.setVisibility(GONE);
-                            seekTime.setVisibility(GONE);
-                            mPlayPauseTime.setVisibility(GONE);
-                        }else {
-                            net_play_speed.setVisibility(VISIBLE);
-                        }
+                        tv_screen_display.setVisibility(GONE);
+                        seekTime.setVisibility(GONE);
+                        mPlayPauseTime.setVisibility(GONE);
                         backBtn.setVisibility(INVISIBLE);
                         mHandler.removeCallbacks(lockRunnable);
-                        if (mLockView != null) {
-                            mLockView.setVisibility(INVISIBLE);
-                        }
+                        if (mLockView != null) mLockView.setVisibility(INVISIBLE);
                         break;
-                    }
-                    case 1004: { // 设置速度
+                    case 1004:
                         if (isInPlaybackState()) {
                             try {
-                                float speed = (float) mPlayerConfig.getDouble("sp");
-                                mControlWrapper.setSpeed(speed);
+                                mControlWrapper.setSpeed((float) mPlayerConfig.getDouble("sp"));
                             } catch (JSONException e) {
                                 e.printStackTrace();
                             }
-                        } else
+                        } else {
                             mHandler.sendEmptyMessageDelayed(1004, 100);
+                        }
                         break;
-                    }
                 }
             }
         };
@@ -264,6 +253,9 @@ public class VodController extends BaseController {
     LinearLayout tv_screen_display; //增加屏显布局
     TextView mCastBtn;
     TextView net_play_speed;
+    private TextView mCarVideoBtn, mCarSrBtn, mCarInterpBtn, mAudioCompareBtn;
+    private boolean menuShownOnce;
+    private boolean menuDialogOpen;
     /** 播放页「增强」入口：滤镜 / 超分 / 补帧 / 音效 / 音效对比。 */
     private TextView mEnhanceBtn;
     private boolean hasDanmu = false;
@@ -346,14 +338,17 @@ public class VodController extends BaseController {
         mPlayBtnGroup = findViewById(R.id.play_btn_group);
         mEnhanceBtn = findViewById(R.id.play_enhance);
         if (mEnhanceBtn != null) {
-            mEnhanceBtn.setOnClickListener(new OnClickListener() {
-                @Override
-                public void onClick(View view) {
-                    FastClickCheckUtil.check(view);
-                    showEnhanceDialog();
-                }
-            });
+            mEnhanceBtn.setOnClickListener(v -> showEnhanceDialog());
         }
+        mCarVideoBtn = findViewById(R.id.play_car_video);
+        mCarSrBtn = findViewById(R.id.play_car_sr);
+        mCarInterpBtn = findViewById(R.id.play_car_interp);
+        mAudioCompareBtn = findViewById(R.id.play_audio_compare);
+        mAudioCompareBtn.setOnClickListener(v -> showAudioModeDialog());
+        mCarVideoBtn.setOnClickListener(v -> showVideoFilterDialog());
+        mCarSrBtn.setOnClickListener(v -> showTierDialog(true));
+        mCarInterpBtn.setOnClickListener(v -> showTierDialog(false));
+        updateCarEnhanceButtons();
         tv_screen_display = findViewById(R.id.tv_screen_display);
         net_play_speed = findViewById(R.id.net_play_speed);
         mParseRoot = findViewById(R.id.parse_root);
@@ -459,7 +454,6 @@ public class VodController extends BaseController {
                 int currentDefault = parseAdapter.getData().indexOf(ApiConfig.get().getDefaultParse());
                 parseAdapter.notifyItemChanged(currentDefault);
                 ApiConfig.get().setDefaultParse(parseBean);
-                parseAdapter.notifyItemChanged(position);
                 listener.changeParse(parseBean);
                 hideBottom();
             }
@@ -1570,6 +1564,26 @@ public class VodController extends BaseController {
         mHandler.sendEmptyMessage(1002);
         mPlayerTimeStartBtn.requestFocus();
     }
+    private void showPlaybackMenu() {
+        if (menuDialogOpen) return;
+        menuDialogOpen = true;
+        PlaybackMenuDialog dialog = new PlaybackMenuDialog(mActivity);
+        dialog.add("选集", () -> listener.showEpisodeDialog())
+                .add("播放增强", () -> new VideoEnhanceDialog(mActivity).setInitialRow(0).show())
+                .add("滤镜", this::showVideoFilterDialog)
+                .add("超分辨率", () -> showTierDialog(true))
+                .add("运动补帧", () -> showTierDialog(false))
+                .add("音效", this::showAudioModeDialog)
+                .add("高级设置", () -> new AdvancedSettingsDialog(mActivity, this::updateCarEnhanceButtons).show())
+                .add("画面比例", this::showScaleDialog)
+                .add("播放速度", this::showSpeedDialog)
+                .add("播放器", () -> { if (mPlayerBtn != null) mPlayerBtn.performClick(); })
+                .add("字幕", () -> { if (mZimuBtn != null) mZimuBtn.performClick(); })
+                .add("屏显", () -> { if (mScreenDisplay != null) mScreenDisplay.performClick(); });
+        dialog.setOnDismissListener(d -> menuDialogOpen = false);
+        dialog.show();
+    }
+
 
     void hideBottom() {
         mHandler.removeMessages(1002);
@@ -1585,7 +1599,8 @@ public class VodController extends BaseController {
         int keyCode = event.getKeyCode();
         int action = event.getAction();
         if (action == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0 && keyCode == KeyEvent.KEYCODE_MENU) {
-            listener.showEpisodeDialog();
+            menuShownOnce = false;
+            showPlaybackMenu();
             hideBottom();
             return true;
         }
@@ -2195,6 +2210,64 @@ public class VodController extends BaseController {
             TvEnhance.applyAudio(mControlWrapper == null ? 0 : mControlWrapper.getAudioSessionId());
         } catch (Throwable ignored) {
         }
+    }
+
+    private void updateCarEnhanceButtons() {
+        if (mCarVideoBtn != null) mCarVideoBtn.setText("滤镜" + (TvEnhance.filterMode() == 0 ? "关" : "开"));
+        if (mCarSrBtn != null) mCarSrBtn.setText(TvEnhance.srTier() == 0 ? "超分关" : "超分" + TvEnhance.srTier());
+        if (mCarInterpBtn != null) mCarInterpBtn.setText(TvEnhance.memcTier() == 0 ? "补帧关" : "补帧" + TvEnhance.memcTier());
+        if (mAudioCompareBtn != null) mAudioCompareBtn.setText(TvEnhance.audioCompareLabel());
+    }
+
+    private void showAudioModeDialog() {
+        final ArrayList<Integer> modes = new ArrayList<>();
+        for (int i = 0; i < TvEnhance.audioModeCount(); i++) modes.add(i);
+        final SelectDialog<Integer> dialog = new SelectDialog<>(mActivity);
+        dialog.setTip("请选择音效");
+        dialog.setAdapter(new SelectDialogAdapter.SelectDialogInterface<Integer>() {
+            @Override public void click(Integer value, int pos) {
+                TvEnhance.setAudioMode(value);
+                TvEnhance.setAudioEnhancementEnabled(true);
+                updateCarEnhanceButtons();
+                dialog.dismiss();
+            }
+            @Override public String getDisplay(Integer val) { return TvEnhance.audioNameOf(val); }
+        }, new DiffUtil.ItemCallback<Integer>() {
+            @Override public boolean areItemsTheSame(@NonNull Integer a, @NonNull Integer b) { return a.equals(b); }
+            @Override public boolean areContentsTheSame(@NonNull Integer a, @NonNull Integer b) { return a.equals(b); }
+        }, modes, TvEnhance.audioMode());
+        dialog.show();
+    }
+
+    private void showVideoFilterDialog() {
+        final ArrayList<Integer> modes = new ArrayList<>();
+        for (int i = 0; i < TvEnhance.filterCount(); i++) modes.add(i);
+        final SelectDialog<Integer> dialog = new SelectDialog<>(mActivity);
+        dialog.setTip("请选择滤镜（下次起播生效）");
+        dialog.setAdapter(new SelectDialogAdapter.SelectDialogInterface<Integer>() {
+            @Override public void click(Integer value, int pos) { TvEnhance.setFilterMode(value); updateCarEnhanceButtons(); dialog.dismiss(); }
+            @Override public String getDisplay(Integer val) { return TvEnhance.filterNameOf(val); }
+        }, new DiffUtil.ItemCallback<Integer>() {
+            @Override public boolean areItemsTheSame(@NonNull Integer a, @NonNull Integer b) { return a.equals(b); }
+            @Override public boolean areContentsTheSame(@NonNull Integer a, @NonNull Integer b) { return a.equals(b); }
+        }, modes, TvEnhance.filterMode());
+        dialog.show();
+    }
+
+    private void showTierDialog(final boolean sr) {
+        final ArrayList<Integer> tiers = new ArrayList<>();
+        int max = sr ? TvEnhance.srMaxTier() : TvEnhance.memcMaxTier();
+        for (int i = 0; i <= max; i++) tiers.add(i);
+        final SelectDialog<Integer> dialog = new SelectDialog<>(mActivity);
+        dialog.setTip(sr ? "超分档位（下次起播生效）" : "补帧档位（下次起播生效）");
+        dialog.setAdapter(new SelectDialogAdapter.SelectDialogInterface<Integer>() {
+            @Override public void click(Integer value, int pos) { if (sr) TvEnhance.setSrTier(value); else TvEnhance.setMemcTier(value); updateCarEnhanceButtons(); dialog.dismiss(); }
+            @Override public String getDisplay(Integer val) { return sr ? TvEnhance.srNameOf(val) : TvEnhance.memcNameOf(val); }
+        }, new DiffUtil.ItemCallback<Integer>() {
+            @Override public boolean areItemsTheSame(@NonNull Integer a, @NonNull Integer b) { return a.equals(b); }
+            @Override public boolean areContentsTheSame(@NonNull Integer a, @NonNull Integer b) { return a.equals(b); }
+        }, tiers, sr ? TvEnhance.srTier() : TvEnhance.memcTier());
+        dialog.show();
     }
 
     /** 打开播放增强弹窗（弹窗自己接管方向键）；音效改动立即挂到当前会话。 */

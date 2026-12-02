@@ -37,6 +37,7 @@ import com.github.tvbox.osc.ui.dialog.BackupDialog;
 import com.github.tvbox.osc.ui.dialog.DanmuApiDialog;
 import com.github.tvbox.osc.ui.dialog.SearchRemoteTvDialog;
 import com.github.tvbox.osc.ui.dialog.SelectDialog;
+import com.github.tvbox.osc.ui.dialog.AdvancedSettingsDialog;
 import com.github.tvbox.osc.ui.dialog.TvUpdateDialog;
 import com.github.tvbox.osc.ui.dialog.XWalkInitDialog;
 import com.github.tvbox.osc.util.DanmuHelper;
@@ -113,6 +114,7 @@ public class ModelSettingFragment extends BaseLazyFragment {
     private TextView tvCheckUpdate;
     private TextView tvAudioFx;
     private TextView tvEnhance;
+    private TextView tvAdvancedSummary;
 
     public static ModelSettingFragment newInstance() {
         return new ModelSettingFragment().setArguments();
@@ -188,7 +190,14 @@ public class ModelSettingFragment extends BaseLazyFragment {
         tvEnhance = findViewById(R.id.tvEnhance);
         tvAudioFx.setText(TvEnhance.audioName());
         tvEnhance.setText(TvEnhance.summary());
-        tvIjkCachePlay.setText(Hawk.get(HawkConfig.IJK_CACHE_PLAY, false) ? "开启" : "关闭");
+        tvAdvancedSummary = findViewById(R.id.tvAdvancedSummary);
+        refreshAdvancedSummary();
+        findViewById(R.id.llAdvancedSettings).setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                FastClickCheckUtil.check(v);
+                new AdvancedSettingsDialog(mActivity, ModelSettingFragment.this::refreshAdvancedSummary).show();
+            }
+        });
         tvHomeDefaultShow = findViewById(R.id.tvHomeText);
         tvHomeDefaultShow.setText(Hawk.get(HawkConfig.DEFAULT_LOAD_LIVE, false) ? "直播" : "点播");
         findViewById(R.id.llDebug).setOnClickListener(new View.OnClickListener() {
@@ -1283,6 +1292,10 @@ public class ModelSettingFragment extends BaseLazyFragment {
     public void onDestroyView() {
         super.onDestroyView();
         SettingActivity.callback = null;
+    }
+
+    private void refreshAdvancedSummary() {
+        if (tvAdvancedSummary != null) tvAdvancedSummary.setText(TvEnhance.summary());
     }
 
     String getHomeRecName(int type) {

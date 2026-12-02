@@ -38,6 +38,10 @@ public class VideoEnhanceDialog extends BaseDialog {
         int sessionId();
     }
 
+    public VideoEnhanceDialog setInitialRow(int row) {
+        selectedRow = Math.max(0, Math.min(ROW_COUNT - 1, row));
+        return this;
+    }
     private final SessionProvider sessionProvider;
 
     private TextView tvFilter, tvSr, tvMemc, tvAudio, tvCompare, tvFooter;
