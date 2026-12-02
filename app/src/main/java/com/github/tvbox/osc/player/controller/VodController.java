@@ -442,12 +442,10 @@ public class VodController extends BaseController {
             mCarVideoBtn.setText("滤镜" + (CarEnhance.videoEnhanceEnabled() ? "开" : "关"));
         }
         if (mCarSrBtn != null) {
-            int tier = CarEnhance.srTier();
-            mCarSrBtn.setText(tier == VideoEnhanceTiers.SR_OFF ? "超分关" : "超分" + tier);
+            mCarSrBtn.setText("超分" + (CarEnhance.videoSrEnabled() ? "开" : "关"));
         }
         if (mCarInterpBtn != null) {
-            int tier = CarEnhance.memcTier();
-            mCarInterpBtn.setText(tier == VideoEnhanceTiers.MEMC_OFF ? "补帧关" : "补帧" + tier);
+            mCarInterpBtn.setText("补帧" + (CarEnhance.videoInterpEnabled() ? "开" : "关"));
         }
         updateAudioButtons();
         updateFrameRateDisplay();
@@ -518,6 +516,21 @@ public class VodController extends BaseController {
 
     private int worstOfLast() {
         return Math.max(mLastCpu, Math.max(mLastAppCpu, mLastMem));
+    }
+
+    /** 播放页一键开关超分 / 补帧（档位在「设置 → 高级设置」中调整）。 */
+    private void toggleEnhanceSwitch(final boolean superResolution) {
+        boolean enabled = superResolution ? CarEnhance.toggleVideoSr() : CarEnhance.toggleVideoInterp();
+        CarEnhance.applyVideo(mCarVideoView);
+        updateCarEnhanceButtons();
+        int tier = superResolution ? CarEnhance.srTier() : CarEnhance.memcTier();
+        boolean active = enabled && mCarVideoView != null && (superResolution
+                ? mCarVideoView.isSuperResolutionRuntimeActive()
+                : mCarVideoView.isInterpolationRuntimeActive());
+        String name = superResolution ? VideoEnhanceTiers.srName(tier) : VideoEnhanceTiers.memcName(tier);
+        CarEnhance.toast(getContext(), !enabled
+                ? (superResolution ? "超分已关闭" : "补帧已关闭")
+                : (active ? "已开启 · " + name : "已请求 · " + name));
     }
 
     /** 超分 / 补帧档位：0..3 直接点选，避免循环点击一次跳两档。 */
@@ -736,14 +749,14 @@ public class VodController extends BaseController {
             @Override
             public void onClick(View v) {
                 FastClickCheckUtil.check(v);
-                showTierDialog(true);
+                toggleEnhanceSwitch(true);
             }
         });
         mCarInterpBtn.setOnClickListener(new OnClickListener() {
             @Override
             public void onClick(View v) {
                 FastClickCheckUtil.check(v);
-                showTierDialog(false);
+                toggleEnhanceSwitch(false);
             }
         });
         updateCarEnhanceButtons();

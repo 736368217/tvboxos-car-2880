@@ -237,23 +237,83 @@ public final class CarEnhance {
         }
     }
 
+    /** 记住的超分目标档位（1..3）；未单独设置过时沿用当前已开启档位，默认 1 档。 */
+    public static int preferredSrTier() {
+        int pref = readTier(HawkConfig.VIDEO_SR_PREF_TIER, HawkConfig.VIDEO_SR_TIER);
+        if (pref <= VideoEnhanceTiers.SR_OFF) {
+            int cur = srTier();
+            pref = cur > VideoEnhanceTiers.SR_OFF ? cur : VideoEnhanceTiers.SR_SGSR;
+        }
+        return Math.max(VideoEnhanceTiers.SR_SGSR, VideoEnhanceTiers.clampSr(pref));
+    }
+
+    /** 记住的补帧目标档位（1..3）；未单独设置过时沿用当前已开启档位，默认 1 档。 */
+    public static int preferredMemcTier() {
+        int pref = readTier(HawkConfig.VIDEO_MEMC_PREF_TIER, HawkConfig.VIDEO_MEMC_TIER);
+        if (pref <= VideoEnhanceTiers.MEMC_OFF) {
+            int cur = memcTier();
+            pref = cur > VideoEnhanceTiers.MEMC_OFF ? cur : VideoEnhanceTiers.MEMC_OVERSAMPLE;
+        }
+        return Math.max(VideoEnhanceTiers.MEMC_OVERSAMPLE, VideoEnhanceTiers.clampMemc(pref));
+    }
+
+    /** 设置页调整超分档位（1..3）；若当前超分处于开启状态则立即生效。 */
+    public static void setPreferredSrTier(int tier) {
+        int clamped = Math.max(VideoEnhanceTiers.SR_SGSR, VideoEnhanceTiers.clampSr(tier));
+        Hawk.put(HawkConfig.VIDEO_SR_PREF_TIER, clamped);
+        if (videoSrEnabled()) {
+            setSrTier(clamped);
+        }
+    }
+
+    /** 设置页调整补帧档位（1..3）；若当前补帧处于开启状态则立即生效。 */
+    public static void setPreferredMemcTier(int tier) {
+        int clamped = Math.max(VideoEnhanceTiers.MEMC_OVERSAMPLE, VideoEnhanceTiers.clampMemc(tier));
+        Hawk.put(HawkConfig.VIDEO_MEMC_PREF_TIER, clamped);
+        if (videoInterpEnabled()) {
+            setMemcTier(clamped);
+        }
+    }
+
+    /** 播放页一键开关超分：开启时恢复设置页选定档位，关闭时不丢失偏好档位。 */
+    public static boolean toggleVideoSr() {
+        boolean next = !videoSrEnabled();
+        setVideoSrEnabled(next);
+        return next;
+    }
+
+    /** 播放页一键开关补帧：开启时恢复设置页选定档位，关闭时不丢失偏好档位。 */
+    public static boolean toggleVideoInterp() {
+        boolean next = !videoInterpEnabled();
+        setVideoInterpEnabled(next);
+        return next;
+    }
+
     public static void setVideoSrEnabled(boolean enabled) {
-        setSrTier(enabled ? VideoEnhanceTiers.SR_SGSR : VideoEnhanceTiers.SR_OFF);
+        setSrTier(enabled ? preferredSrTier() : VideoEnhanceTiers.SR_OFF);
     }
 
     public static void setVideoInterpEnabled(boolean enabled) {
-        setMemcTier(enabled ? VideoEnhanceTiers.MEMC_OVERSAMPLE : VideoEnhanceTiers.MEMC_OFF);
+        setMemcTier(enabled ? preferredMemcTier() : VideoEnhanceTiers.MEMC_OFF);
     }
 
     public static void setSrTier(int tier) {
-        Hawk.put(HawkConfig.VIDEO_SR_TIER, VideoEnhanceTiers.clampSr(tier));
-        Hawk.put(HawkConfig.VIDEO_SR, tier > VideoEnhanceTiers.SR_OFF ? 1 : 0);
+        int clamped = VideoEnhanceTiers.clampSr(tier);
+        if (clamped > VideoEnhanceTiers.SR_OFF) {
+            Hawk.put(HawkConfig.VIDEO_SR_PREF_TIER, clamped);
+        }
+        Hawk.put(HawkConfig.VIDEO_SR_TIER, clamped);
+        Hawk.put(HawkConfig.VIDEO_SR, clamped > VideoEnhanceTiers.SR_OFF ? 1 : 0);
         refreshActiveVideo();
     }
 
     public static void setMemcTier(int tier) {
-        Hawk.put(HawkConfig.VIDEO_MEMC_TIER, VideoEnhanceTiers.clampMemc(tier));
-        Hawk.put(HawkConfig.VIDEO_INTERP, tier > VideoEnhanceTiers.MEMC_OFF ? 1 : 0);
+        int clamped = VideoEnhanceTiers.clampMemc(tier);
+        if (clamped > VideoEnhanceTiers.MEMC_OFF) {
+            Hawk.put(HawkConfig.VIDEO_MEMC_PREF_TIER, clamped);
+        }
+        Hawk.put(HawkConfig.VIDEO_MEMC_TIER, clamped);
+        Hawk.put(HawkConfig.VIDEO_INTERP, clamped > VideoEnhanceTiers.MEMC_OFF ? 1 : 0);
         refreshActiveVideo();
     }
 
