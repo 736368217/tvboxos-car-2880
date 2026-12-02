@@ -35,7 +35,7 @@ public final class GitHubCdnInterceptor implements Interceptor {
     private final GitHubCdn policy;
     private static boolean initialized;
     private static final String TAG = "GitHubCdn";
-    private static final int CONNECT_MS = 2500, READ_MS = 5000, DIRECT_CONNECT_MS = 6000;
+    private static final int CONNECT_MS = 2500, READ_MS = 5000, DIRECT_CONNECT_MS = 2500;
 
     public GitHubCdnInterceptor() { this(GitHubCdn.shared()); }
     public GitHubCdnInterceptor(GitHubCdn policy) { this.policy = policy; }
@@ -122,6 +122,8 @@ public final class GitHubCdnInterceptor implements Interceptor {
                     }
                     policy.success(host, origin);
                     log("ok node=" + host + " origin=" + URI.create(origin).getHost() + " http=" + response.code());
+                } else {
+                    policy.directSuccess(origin);
                 }
                 Response.Builder result = response.newBuilder().request(logical);
                 if (mirror) {
@@ -138,7 +140,9 @@ public final class GitHubCdnInterceptor implements Interceptor {
                 if (response != null) response.close();
                 if (chain.call().isCanceled() || Thread.currentThread().isInterrupted()) throw error;
                 if (!mirror) {
-                    // Direct failed (blocked network): keep the error and fall through to mirrors.
+                    // Direct failed (blocked network): put direct on cooldown so next requests stick to proven mirror.
+                    if (!callerDeadline(error)) policy.directFailure(origin);
+                    log("direct cooldown origin=" + URI.create(origin).getHost() + " reason=" + error.getClass().getSimpleName());
                     failure = error;
                     continue;
                 }

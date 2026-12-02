@@ -62,8 +62,8 @@ public final class GitHubCdnTransportTest {
         check(chain.connect <= 4000 && chain.read <= 8000, "per node headers/connection deadline");
         FakeChain again = new FakeChain(request, (r, i) -> response(r, 200, "text/plain", "ok".getBytes()));
         new GitHubCdnInterceptor(policy).intercept(again).close();
-        check(again.requests.size() == 1 && again.requests.get(0).url().host().equals("raw.githubusercontent.com"),
-                "healthy direct wins and disabled hosts are not retried");
+        check(again.requests.size() == 1 && again.requests.get(0).url().host().equals("gh-proxy.org"),
+                "after direct failure, subsequent requests stick directly to proven working mirror without re-probing dead direct");
         for (Request bypass : new Request[]{request.newBuilder().header("Authorization", "private-token").build(),
                 request.newBuilder().header("Cookie", "session=secret").build(),
                 request.newBuilder().post(RequestBody.create(null, "write")).build(),
