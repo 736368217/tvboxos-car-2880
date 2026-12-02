@@ -14,6 +14,7 @@
 | 1.1.1 | 8 | 修更新弹窗内容为空；下载超时放宽到 300s；R2 不走 gh 镜像；已下载包复用 |
 | 1.1.2 | 9 | 播放页增强入口；爱动漫 JS 修复；启动自动检查更新 |
 | 1.1.4 | 11 | 对齐车机 r103 播放入口；MENU 完整播放菜单；高级设置；滤镜/超分/补帧/音效对比独立入口 |
+
 ## r103 TV 对齐
 
 播放页按一次遥控器 MENU 直接打开完整菜单，包含：选集、播放增强、滤镜、超分辨率、运动补帧、音效、高级设置、画面比例、播放速度、播放器、字幕、屏显。弹窗自己接管 DPAD、OK 和返回键。
@@ -34,9 +35,9 @@
 ```powershell
 $env:JAVA_HOME='C:\Program Files\Eclipse Adoptium\jdk-17.0.20.8-hotspot'
 $env:GRADLE_USER_HOME='D:\HermesData\gradle-tiers'
-& 'D:\gradle-7.5\gradle-7.5\bin\gradle.bat' :app:assembleJava32Release --console=plain --offline
+& 'D:\gradle-7.5\gradle-7.5\bin\gradle.bat' :app:assembleJava32Release :app:assembleJavaRelease --rerun-tasks --console=plain --offline
 ```
-产物：`app/build/outputs/apk/java32/release/TVBox_release-java32.apk`（未签名）。
+产物：`app/build/outputs/apk/java32/release/TVBox_release-java32.apk`（正式 32 位）和 `app/build/outputs/apk/java/release/TVBox_release-java.apk`（MuMu 同源测试包，均未签名）。
 
 签名（debug.keystore，证书 SHA-256 `2FEB63C5…FA9C`，与车机版同源）：
 ```powershell
@@ -90,8 +91,8 @@ A/B 对比只释放/重建效果链，不动已保存档位。
 ## 已实测（MuMu 1.1.4 测试包，vc11）
 - 清空数据首启：自动写入内置默认订阅（jsDelivr 文本 384~939ms）→ 站点列表 → `spider.jar` 经镜像级联下载（`gh-proxy.com`）→ 首页出豆瓣卡片。
 - 播放增强弹窗：五行全部渲染；DPAD 上/下换行、右移把超分从「关闭」切到「标准全能 (SGSR1)」、补帧切到「高阶时域 (4帧 Cubic)」、音效切到「影院」；返回键关闭后设置页摘要同步。
-- 启动自动检查更新：装 vc7 测试包启动，`TvAutoUpdate: prompting vc=9`，弹窗显示版本、notes 和安装包大小；vc9 对线上 vc9 静默。
-- 手动检查更新、下载、校验、唤起安装器的完整链路见 1.1.0/1.1.1 记录（19MB 包 196s 下完，`verify ok vc=… sig=2FEB63C511CD7257`）。
+- 历史自动更新回归：vc7 测试包启动时出现 `TvAutoUpdate: prompting vc=9`，弹窗显示版本、notes 和安装包大小；vc9 对线上 vc9 静默。
+- 历史发布链路回归：1.1.0/1.1.1 版本完成下载、校验和安装器唤起（19MB 包 196s 下完，`verify ok vc=… sig=2FEB63C511CD7257`）；当前发布使用本页 R2 流程。
 
 ## 当前阻塞与边界
 - 实际播放画面与超分/补帧/滤镜的视觉收益需要稳定片源和真实车机听感/画面证据；本轮 MuMu 的 HLS 请求被代理/TLS `connection closed` 阻塞。
