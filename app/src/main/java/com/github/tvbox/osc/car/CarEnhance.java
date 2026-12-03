@@ -108,6 +108,8 @@ public final class CarEnhance {
             Hawk.put(HawkConfig.AUDIO_ENHANCEMENT, true);
             Hawk.put(HawkConfig.AUDIO_DRC_MODE, selected.id);
         }
+        com.github.tvbox.osc.diag.DiagLog.event("audio_mode_set mode=" + selected.name()
+                + " label=" + selected.label + " gain=" + Math.round(appGain() * 100) + "%");
         applyAudio(activeVideo.get(), true);
     }
 
