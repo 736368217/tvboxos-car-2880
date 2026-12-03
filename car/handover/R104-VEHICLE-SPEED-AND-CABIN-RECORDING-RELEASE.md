@@ -28,6 +28,6 @@
 - R2 APK：[TVBox-Original-Feature-3.1.0-car.7-r104.apk](https://dl.736.de5.net/tvboxos-car-2880/TVBox-Original-Feature-3.1.0-car.7-r104.apk)
 - GitHub Release：[v3.1.0-car.7-r104](https://github.com/736368217/tvboxos-car-2880/releases/tag/v3.1.0-car.7-r104)，标准 APK 资产为 `TVBox-Original-Feature-3.1.0-car.7-r104.apk`。
 
-两端资产均为 64,852,854 字节和 SHA-256 `bd237652e450c2f58804570477e405c1fb17c0250d66f6beb1290c17718cb110`。完整回读见 [r104-release-verification.json](../reports/r104-release-verification.json)。
+R2 对象和 GitHub 标准命名 asset 均为 64,852,854 字节及 SHA-256 `bd237652e450c2f58804570477e405c1fb17c0250d66f6beb1290c17718cb110`。GitHub Release 保留同摘要的旧名别名 `r104-final-signed.apk`；客户端优先选择标准 `TVBox` 命名资产。完整回读见 [r104-release-verification.json](../reports/r104-release-verification.json)。
 
 MuMu 只提供功能代理和 B01 几何证据；零跑 B01 真车的 OEM 车速属性、车机麦克风录音链路、车机网络与主观听感仍需实际车机验证。
