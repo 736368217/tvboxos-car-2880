@@ -25,14 +25,15 @@
   "r2": {
     "latest": "https://dl.736.de5.net/tvboxos-car-2880/latest.json",
     "history": "https://dl.736.de5.net/tvboxos-car-2880/history/3.1.0-car.7-r104.json",
-    "apk": "https://dl.736.de5.net/tvboxos-car-2880/r104-final-signed.apk",
+    "apk": "https://dl.736.de5.net/tvboxos-car-2880/TVBox-Original-Feature-3.1.0-car.7-r104.apk",
     "health": "usable=true",
     "bytes": 64852854,
     "sha256": "bd237652e450c2f58804570477e405c1fb17c0250d66f6beb1290c17718cb110"
   },
   "github": {
     "release": "https://github.com/736368217/tvboxos-car-2880/releases/tag/v3.1.0-car.7-r104",
-    "asset": "r104-final-signed.apk",
+    "asset": "TVBox-Original-Feature-3.1.0-car.7-r104.apk",
+    "legacyAlias": "r104-final-signed.apk",
     "bytes": 64852854,
     "digest": "sha256:bd237652e450c2f58804570477e405c1fb17c0250d66f6beb1290c17718cb110",
     "state": "uploaded"
