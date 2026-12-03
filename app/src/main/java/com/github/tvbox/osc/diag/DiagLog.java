@@ -146,6 +146,7 @@ public final class DiagLog {
     public static void start(Context context) {
         if (context == null || !STARTED.compareAndSet(false, true)) return;
         app = context.getApplicationContext();
+        CabinAudioRecorder.get().initialize(app);
         deviceId = resolveDeviceId(app);
         appVersion = resolveVersion(app);
         startMs = System.currentTimeMillis();
@@ -595,8 +596,7 @@ public final class DiagLog {
         String name = error.getClass().getSimpleName();
         String msg = error.getMessage();
         if (msg == null || msg.trim().isEmpty()) return name;
-        msg = msg.replace('
-', ' ').trim();
+        msg = msg.replace("\r", " ").replace("\n", " ").trim();
         if (msg.length() > 36) msg = msg.substring(0, 36) + "…";
         return name + ": " + msg;
     }
