@@ -159,6 +159,20 @@ public class RemoteServer extends NanoHTTPD {
                     }
                 }
                 if (fileName.equals("/diag.zip")) {
+                    // 诊断包含日志与实车录音：必须带只写令牌才能下载，避免同网段任意人取走。
+                    String required = com.github.tvbox.osc.BuildConfig.UPLOAD_TOKEN;
+                    String supplied = session.getHeaders().get("x-upload-token");
+                    if (supplied == null || supplied.trim().isEmpty()) {
+                        try {
+                            supplied = session.getParms().get("token");
+                        } catch (Throwable ignored) {
+                        }
+                    }
+                    if (required == null || required.trim().isEmpty()
+                            || supplied == null || !required.trim().equals(supplied.trim())) {
+                        return NanoHTTPD.newFixedLengthResponse(Response.Status.FORBIDDEN,
+                                NanoHTTPD.MIME_PLAINTEXT, "diag zip requires upload token");
+                    }
                     File zip = com.github.tvbox.osc.diag.DiagLog.exportDiagnosticZip(mContext);
                     if (zip != null && zip.isFile()) {
                         try {

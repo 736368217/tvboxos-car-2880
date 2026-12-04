@@ -644,18 +644,12 @@ public final class DiagLog {
         try (ZipOutputStream zos = new ZipOutputStream(new FileOutputStream(internalZip, false))) {
             // 1. Summary text
             String summary = "device=" + currentDeviceId()
-                    + "
-version=" + currentAppVersion()
-                    + "
-exportedAt=" + ts
-                    + "
-diagStatus=" + status()
-                    + "
-speed=" + VehicleSpeedMonitor.get().statusSummary()
-                    + "
-cabinRec=" + CabinAudioRecorder.get().statusSummary()
-                    + "
-";
+                    + "\nversion=" + currentAppVersion()
+                    + "\nexportedAt=" + ts
+                    + "\ndiagStatus=" + status()
+                    + "\nspeed=" + VehicleSpeedMonitor.get().statusSummary()
+                    + "\ncabinRec=" + CabinAudioRecorder.get().statusSummary()
+                    + "\n";
             zos.putNextEntry(new ZipEntry("summary.txt"));
             zos.write(summary.getBytes(UTF8));
             zos.closeEntry();
