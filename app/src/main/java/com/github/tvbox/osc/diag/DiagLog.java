@@ -92,8 +92,16 @@ public final class DiagLog {
 
     public static final String TAG = "DiagLog";
 
-    /** R2 发布通道复用同一域名：历史批次与公开索引都放在日志前缀下。 */
+    /** 主通道：阿里云直连（国内蜂窝不触发 TLS RST，纯 HTTP/1.1 明文，manifest 已放行明文）。 */
+    private static final String ALIYUN_BASE = "http://47.98.97.102/";
+    /** 备用通道：原 R2 发布域名；主通道不可达时回落。 */
     private static final String R2_BASE = "https://dl.736.de5.net/";
+    /** 进程内实际可用的基址：谁成功就粘住谁，公开索引里的链接随之同源。 */
+    private static volatile String activeBase = ALIYUN_BASE;
+
+    private static String alternateBase(String base) {
+        return ALIYUN_BASE.equals(base) ? R2_BASE : ALIYUN_BASE;
+    }
     private static final String PRODUCT = "tvbox";
     private static final String CLIENT_VERSION = "diag-public-r103";
     /** 只写令牌，构建期由 car/ci/upload-token.txt 注入；仓库与源码里没有明文。 */
@@ -201,29 +209,36 @@ public final class DiagLog {
         return appVersion == null ? "unknown" : appVersion;
     }
 
+    /** 供录音分片等复用当前生效通道的基址（索引链接必须与实际上传主机一致）。 */
     static String r2BaseUrl() {
-        return R2_BASE;
+        return activeBase;
     }
 
     static boolean putDiagObject(String objectKey, byte[] data, String contentType) {
         return putPublicObject(objectKey, data, contentType);
     }
 
+    /** 读公开对象：先当前通道，404 或异常再换另一条通道，避免主备分叉时读不到索引。 */
     static String getDiagObjectText(String objectKey) {
-        for (int attempt = 0; attempt < 2; attempt++) {
-            Request request = new Request.Builder()
-                    .url(R2_BASE + objectKey + "?ts=" + System.currentTimeMillis())
-                    .get()
-                    .header("Cache-Control", "no-cache")
-                    .build();
-            try (Response response = executeWithFallback(request)) {
-                int code = response.code();
-                if (code == 200 && response.body() != null) return response.body().string();
-                if (code == 404) return "";
-            } catch (Throwable error) {
-                Log.w(TAG, "get diag object exception=" + error.getClass().getSimpleName());
+        for (String base : new String[]{activeBase, alternateBase(activeBase)}) {
+            for (int attempt = 0; attempt < 2; attempt++) {
+                Request request = new Request.Builder()
+                        .url(base + objectKey + "?ts=" + System.currentTimeMillis())
+                        .get()
+                        .header("Cache-Control", "no-cache")
+                        .build();
+                try (Response response = executeWithFallback(request)) {
+                    int code = response.code();
+                    if (code == 200 && response.body() != null) {
+                        activeBase = base;
+                        return response.body().string();
+                    }
+                    if (code == 404) break;  // 该通道没有此对象：换通道再试
+                } catch (Throwable error) {
+                    Log.w(TAG, "get diag object exception=" + error.getClass().getSimpleName() + " base=" + base);
+                }
+                if (attempt == 0) sleep(1500L);
             }
-            if (attempt == 0) sleep(1500L);
         }
         return null;
     }
@@ -464,13 +479,13 @@ public final class DiagLog {
             latest.put("schema", "tvbox-online-log-v1");
             latest.put("publishedAt", System.currentTimeMillis());
             latest.put("date", date);
-            latest.put("sourceJson", R2_BASE + recordKey);
-            latest.put("sourceGzip", R2_BASE + objectKey);
+            latest.put("sourceJson", activeBase + recordKey);
+            latest.put("sourceGzip", activeBase + objectKey);
             latest.put("sourceGzipBytes", body.length);
             latest.put("sourceGzipSha256Prefix", sha256Hex(body));
             latest.put("rawLogBytes", raw.length);
-            latest.put("dateIndex", R2_BASE + dateKey);
-            latest.put("latestUrl", R2_BASE + LATEST_OBJECT);
+            latest.put("dateIndex", activeBase + dateKey);
+            latest.put("latestUrl", activeBase + LATEST_OBJECT);
 
             return publishPreparedPublicRecord(latest, recordKey, dateKey, objectKey, true);
         } catch (Throwable error) {
@@ -723,24 +738,34 @@ public final class DiagLog {
         return name + ": " + msg;
     }
 
-    /** 写公开对象，行车弱网遇瞬时 DNS/连接抖动自动退避重试一次。 */
+    /** 写公开对象：先主通道（阿里云直连），失败再回落 R2；成功通道记为 activeBase，索引链接随之同源。 */
     private static boolean putPublicObject(String objectKey, byte[] data, String contentType) {
         MediaType mediaType = MediaType.parse(contentType);
-        for (int attempt = 0; attempt < 2; attempt++) {
-            Request request = new Request.Builder()
-                    .url(R2_BASE + objectKey)
-                    .put(RequestBody.create(mediaType, data))
-                    .header("Cache-Control", "no-cache")
-                    .header("X-Upload-Token", UPLOAD_TOKEN)
-                    .build();
-            try (Response response = executeWithFallback(request)) {
-                if (response.code() == 200) return true;
-                lastError = "idx-http-" + response.code();
-            } catch (Throwable error) {
-                lastError = "idx-" + formatError(error);
-                Log.w(TAG, "public object exception=" + error.getClass().getSimpleName() + " try=" + (attempt + 1));
+        for (String base : new String[]{activeBase, alternateBase(activeBase)}) {
+            for (int attempt = 0; attempt < 2; attempt++) {
+                Request request = new Request.Builder()
+                        .url(base + objectKey)
+                        .put(RequestBody.create(mediaType, data))
+                        .header("Cache-Control", "no-cache")
+                        .header("X-Upload-Token", UPLOAD_TOKEN)
+                        .build();
+                try (Response response = executeWithFallback(request)) {
+                    if (response.code() == 200) {
+                        if (!base.equals(activeBase)) {
+                            Log.w(TAG, "channel switched to " + base);
+                            writeMarker("diag channel=" + base);
+                        }
+                        activeBase = base;
+                        return true;
+                    }
+                    lastError = "idx-http-" + response.code();
+                } catch (Throwable error) {
+                    lastError = "idx-" + formatError(error);
+                    Log.w(TAG, "public object exception=" + error.getClass().getSimpleName()
+                            + " base=" + base + " try=" + (attempt + 1));
+                }
+                if (attempt == 0) sleep(1500L);
             }
-            if (attempt == 0) sleep(1500L);
         }
         return false;
     }
@@ -751,7 +776,7 @@ public final class DiagLog {
         JSONArray records = null;
         for (int attempt = 0; attempt < 2; attempt++) {
             Request request = new Request.Builder()
-                    .url(R2_BASE + dateKey + "?ts=" + System.currentTimeMillis())
+                    .url(activeBase + dateKey + "?ts=" + System.currentTimeMillis())
                     .get()
                     .header("Cache-Control", "no-cache")
                     .build();
@@ -789,8 +814,8 @@ public final class DiagLog {
         item.put("publishedAt", latest.optLong("publishedAt", System.currentTimeMillis()));
         item.put("rawLogBytes", latest.optInt("rawLogBytes", 0));
         item.put("recordBytes", recordBytes);
-        item.put("json", R2_BASE + recordKey);
-        item.put("gzip", R2_BASE + gzipKey);
+        item.put("json", activeBase + recordKey);
+        item.put("gzip", activeBase + gzipKey);
         records.put(item);
 
         JSONObject index = new JSONObject();
@@ -1011,40 +1036,28 @@ public final class DiagLog {
             return;
         }
         String objectKey = "logs/tvboxos-car-2880/" + deviceId + "-" + batch + ".json.gz";
-        Request request = new Request.Builder()
-                .url(R2_BASE + objectKey)
-                .put(RequestBody.create(MediaType.parse("application/gzip"), body))
-                .header("X-Upload-Token", UPLOAD_TOKEN)
-                .build();
-        try (Response response = executeWithFallback(request)) {
-            int code = response.code();
-            if (code != 200) {
-                lastError = "http-" + code;
-                Log.w(TAG, "upload rejected code=" + code + " batch kept=" + batch);
-                return;  // pending 保留，下次原样重发
-            }
-            // 批次已经落盘成功后，更新无令牌公开索引；失败只影响索引，不回滚已上传批次。
-            if (publishLatestIndex(body, objectKey)) {
-                lastError = "";
-            } else {
-                Log.w(TAG, "latest index update failed key=" + objectKey);
-            }
-            // R2 不回业务字段：200 即落盘，推进游标并清 pending。
-            cursor = nextCursor;
-            saveCursor(nextCursor);
-            clearPending();
-            lastUploadMs = System.currentTimeMillis();
-            writeMarker("upload ok r2 key=" + objectKey + " bytes=" + body.length
-                    + " cursor=" + nextCursor);
-            // 日志上传成功说明网络已通，顺带补传本地囤积的诊断录音分片。
-            CabinAudioRecorder.get().retryPendingUploads();
-            // 这一批读满说明还有积压：下一个 tick 立即续传。
-            if (body.length >= MAX_RAW_LOG_BYTES / 2) drainNow = true;
-        } catch (Throwable error) {
-            lastError = formatError(error);
-            Log.w(TAG, "upload failed: " + error.getClass().getSimpleName()
-                    + " batch kept=" + batch);
+        // 主通道（阿里云）→ 备用（R2）：谁成功就把 activeBase 粘在谁上面，索引链接才不会指错主机。
+        if (!putPublicObject(objectKey, body, "application/gzip")) {
+            Log.w(TAG, "upload failed batch kept=" + batch + " err=" + lastError);
+            if (!force) lastAttemptMs = System.currentTimeMillis();
+            return;  // pending 保留，下次原样重发
         }
+        // 批次已经落盘成功后，更新无令牌公开索引；失败只影响索引，不回滚已上传批次。
+        if (publishLatestIndex(body, objectKey)) {
+            lastError = "";
+        } else {
+            Log.w(TAG, "latest index update failed key=" + objectKey);
+        }
+        cursor = nextCursor;
+        saveCursor(nextCursor);
+        clearPending();
+        lastUploadMs = System.currentTimeMillis();
+        writeMarker("upload ok key=" + objectKey + " bytes=" + body.length
+                + " cursor=" + nextCursor + " base=" + activeBase);
+        // 日志上传成功说明网络已通，顺带补传本地囤积的诊断录音分片。
+        CabinAudioRecorder.get().retryPendingUploads();
+        // 这一批读满说明还有积压：下一个 tick 立即续传。
+        if (body.length >= MAX_RAW_LOG_BYTES / 2) drainNow = true;
         if (!force) lastAttemptMs = System.currentTimeMillis();
     }
 }
