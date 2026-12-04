@@ -102,6 +102,11 @@ public final class CabinAudioRecorder {
     private volatile String activeSourceName = "-";
     private volatile String lastUploadSummary = "尚未上传";
     private volatile float lastKnownNoiseFloorDb = Float.NaN;
+    private volatile String lastDiagError = "";
+
+    public interface SelfTestCallback {
+        void onResult(String summary);
+    }
     private volatile int activeSessionId = -1;
     private volatile boolean yieldRequested;
     private volatile long lastYieldEventMs;
@@ -220,7 +225,9 @@ public final class CabinAudioRecorder {
                 : String.format(Locale.US, "%.1fdB", shown);
         int pending = countPendingClips();
         String pendingPart = pending > 0 ? (" · 待传" + pending + "段") : "";
-        return state.name() + " · 底噪 " + noise + pendingPart + " · " + lastUploadSummary;
+        String err = lastDiagError;
+        String errPart = (err != null && !err.isEmpty()) ? (" · " + err) : "";
+        return state.name() + " · 底噪" + noise + pendingPart + errPart + " · " + lastUploadSummary;
     }
 
     private int countPendingClips() {
@@ -421,6 +428,7 @@ public final class CabinAudioRecorder {
             AudioRecord record = openAudioRecord();
             if (record == null) {
                 setState(State.INTERRUPTED);
+                lastDiagError = "开麦失败";
                 DiagLog.event("cabin_rec_open_failed");
                 sleepQuietly(5_000L);
                 continue;
@@ -436,6 +444,7 @@ public final class CabinAudioRecorder {
                     }
                     setState(State.RUNNING);
                 }
+                lastDiagError = "";
                 DiagLog.event("cabin_rec_started src=" + activeSourceName + " session=" + activeSessionId);
 
                 slice = createSliceWriter();
@@ -497,6 +506,7 @@ public final class CabinAudioRecorder {
                 }
             } catch (Throwable error) {
                 setState(State.INTERRUPTED);
+                lastDiagError = "录错:" + error.getClass().getSimpleName();
                 DiagLog.event("cabin_rec_error type=" + error.getClass().getSimpleName());
                 Log.w(TAG, "captureLoop error: " + error.getClass().getSimpleName());
                 sleepQuietly(3_000L);
@@ -544,6 +554,7 @@ public final class CabinAudioRecorder {
             return new AacSliceWriter(output, SAMPLE_RATE, BIT_RATE);
         } catch (Throwable error) {
             clearActiveSlice(output);
+            lastDiagError = "编码失败:" + error.getClass().getSimpleName();
             Log.w(TAG, "createSliceWriter failed: " + error.getClass().getSimpleName());
             return null;
         }
@@ -788,6 +799,87 @@ public final class CabinAudioRecorder {
             while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
             return out.toByteArray();
         }
+    }
+
+    /** 独立 5 秒自测：不依赖播放，直接验证开麦、PCM 电平、50–250 Hz 底噪与 AAC 编码是否正常。 */
+    public void runSelfTest(Context context, SelfTestCallback callback) {
+        final Context ctx = context != null ? context.getApplicationContext() : appContext;
+        if (ctx == null) {
+            if (callback != null) callback.onResult("上下文为空");
+            return;
+        }
+        appContext = ctx;
+        if (!hasRecordPermission(ctx)) {
+            lastDiagError = "缺麦克风权限";
+            if (callback != null) callback.onResult("自测失败：未授予 RECORD_AUDIO 权限");
+            return;
+        }
+        uploader.execute(() -> {
+            AudioRecord rec = openAudioRecord();
+            if (rec == null) {
+                lastDiagError = "开麦失败";
+                if (callback != null) callback.onResult("自测失败：AudioRecord 打开失败（可能被系统语音占用）");
+                return;
+            }
+            CabinNoiseEstimator testEst = new CabinNoiseEstimator(SAMPLE_RATE);
+            AacSliceWriter writer = null;
+            File testFile = null;
+            short[] buf = new short[FRAME_SAMPLES];
+            int nonZero = 0, totalReads = 0;
+            float maxPeakDb = -96f;
+            String codecErr = "";
+            try {
+                testFile = new File(audioDir(), "selftest-" + System.currentTimeMillis() + ".m4a");
+                try {
+                    writer = new AacSliceWriter(testFile, SAMPLE_RATE, BIT_RATE);
+                } catch (Throwable ce) {
+                    codecErr = ce.getClass().getSimpleName();
+                }
+                rec.startRecording();
+                long endMs = System.currentTimeMillis() + 5_000L;
+                while (System.currentTimeMillis() < endMs) {
+                    int n = rec.read(buf, 0, buf.length);
+                    if (n <= 0) {
+                        sleepQuietly(20L);
+                        continue;
+                    }
+                    totalReads++;
+                    boolean allZero = testEst.processFrame(buf, n, -96f);
+                    if (!allZero) nonZero++;
+                    if (testEst.lastMicRmsDb() > maxPeakDb) maxPeakDb = testEst.lastMicRmsDb();
+                    if (writer != null) writer.writePcm(buf, n);
+                }
+                long aacBytes = 0;
+                if (writer != null) {
+                    File out = writer.finish();
+                    if (out != null && out.isFile()) {
+                        aacBytes = out.length();
+                        //noinspection ResultOfMethodCallIgnored
+                        out.delete();
+                    }
+                    writer = null;
+                }
+                float nf = testEst.noiseFloorDb();
+                if (!Float.isNaN(nf)) lastKnownNoiseFloorDb = nf;
+                String msg = String.format(Locale.US,
+                        "自测完成(%s)：读%d帧(有效%d) · 峰值%.1fdB · 底噪%s · AAC %s",
+                        activeSourceName, totalReads, nonZero, maxPeakDb,
+                        Float.isNaN(nf) ? "-" : String.format(Locale.US, "%.1fdB", nf),
+                        codecErr.isEmpty() ? (aacBytes / 1024 + "KB") : ("失败:" + codecErr));
+                lastDiagError = (nonZero == 0) ? "麦克风全零静音" : (codecErr.isEmpty() ? "" : ("编码失败:" + codecErr));
+                DiagLog.event("cabin_rec_selftest " + msg);
+                if (callback != null) callback.onResult(msg);
+            } catch (Throwable err) {
+                lastDiagError = "自测异常:" + err.getClass().getSimpleName();
+                if (callback != null) callback.onResult("自测异常：" + err.getClass().getSimpleName() + " " + err.getMessage());
+            } finally {
+                if (writer != null) writer.abort();
+                if (testFile != null && testFile.isFile()) //noinspection ResultOfMethodCallIgnored
+                    testFile.delete();
+                try { rec.stop(); } catch (Throwable ignored) {}
+                try { rec.release(); } catch (Throwable ignored) {}
+            }
+        });
     }
 
     private static void sleepQuietly(long ms) {
