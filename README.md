@@ -68,3 +68,5 @@ Linux 使用 `./gradlew`。依赖已缓存时可加 `--offline`。主机脚本�
 
 2026-12-03：已发布 **3.1.0-car.7-r103 / versionCode 75**，PR #5–#8 全部合入 `main`（组合提交 `85189116`）。纳入音频 v7、V8「智能人声」、Exo/CDN 稳定性、超分补帧单按钮和高级设置档位。主机回归全绿，MuMu 双集与专项功能通过 99 项。R2 与 GitHub 资产整包回读摘要、签名一致，见 [r103 说明与验收](car/handover/R103-AUDIO-V8-RELEASE.md)和[发布回读记录](car/reports/r103-release-verification.json)。
 2026-12-03：已发布 **3.1.0-car.7-r104 / versionCode 76**，PR #9 已合入 `main`（合并提交 `96ac7f80`，修复提交 `0d44011a`）。车速探针尊重关闭开关并在非车机环境优雅降级；车内诊断录音改为显式授权、播放期运行并修复停止竞态。主机回归、B01 门禁和 MuMu 录音/车速专项全绿；R2 与 GitHub 资产及设备安装包均回读为同一 SHA。见 [r104 说明与验收](car/handover/R104-VEHICLE-SPEED-AND-CABIN-RECORDING-RELEASE.md)和[发布回读记录](car/reports/r104-release-verification.json)。
+
+2026-12-04：已发布 **3.1.0-car.7-r105 / versionCode 77**，PR #10 已合入 `main`（合并提交 `ae3d9e0e`，修复提交 `702b1e9f`）。诊断上传改为 HTTP/1.1 + IPv4 优先，主通道异常时自动回退无代理直连，并在设置页暴露具体异常原因；录音分片新增旁路元数据与离线补传队列，断网保留、恢复后补传并成对清理。主机回归、B01 门禁和 MuMu 设备验收通过，R2 与 GitHub 资产、设备安装包回读同一 SHA。见 [r105 说明与验收](car/handover/R105-DIAGLOG-AUDIO-RESILIENCE-RELEASE.md)和[发布回读记录](car/reports/r105-release-verification.json)。

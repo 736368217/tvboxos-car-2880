@@ -22,4 +22,4 @@
 
 ## 当前状态
 
-2026-12-03：当前已发布 **3.1.0-car.7-r104 / versionCode 76**，PR #9 已合入 `main`（合并提交 `96ac7f80`，修复提交 `0d44011a`），R2 和 GitHub 资产均已整包回读验签，设备安装 SHA 一致。车速探针与显式授权车内诊断录音的实现、MuMu 专项验收和发布边界见 `car/handover/R104-VEHICLE-SPEED-AND-CABIN-RECORDING-RELEASE.md`。
+2026-12-04：当前已发布 **3.1.0-car.7-r105 / versionCode 77**，PR #10 已合入 `main`（合并提交 `ae3d9e0e`，修复提交 `702b1e9f`），R2 和 GitHub 资产均已整包回读验签，设备安装 SHA 一致。诊断上传 HTTP/1.1/IPv4 优先与无代理回退、录音离线补传队列的实现与验收边界见 `car/handover/R105-DIAGLOG-AUDIO-RESILIENCE-RELEASE.md`。
