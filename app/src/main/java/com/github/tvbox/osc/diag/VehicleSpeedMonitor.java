@@ -50,6 +50,8 @@ public final class VehicleSpeedMonitor {
     private volatile float rawSpeed = Float.NaN;
     private volatile float displaySpeed = Float.NaN;
     private volatile int currentGear = Integer.MIN_VALUE;
+    private volatile int rawUpdates;
+    private volatile int dispUpdates;
     private volatile long lastSampleMs;
     private volatile long lastLogMs;
     private volatile float lastLoggedSpeed = Float.NaN;
@@ -133,10 +135,12 @@ public final class VehicleSpeedMonitor {
             if (rawCfg != null) {
                 anyRegistered |= Boolean.TRUE.equals(registerCb.invoke(propMgr, proxy, PROP_PERF_VEHICLE_SPEED, SAMPLE_RATE_HZ));
                 DiagLog.event("vehicle_speed_cfg prop=raw cfg=" + rawCfg);
+                seedInitialFloatProperty(propMgr, rawCfg, PROP_PERF_VEHICLE_SPEED);
             }
             if (dispCfg != null) {
                 anyRegistered |= Boolean.TRUE.equals(registerCb.invoke(propMgr, proxy, PROP_PERF_VEHICLE_SPEED_DISPLAY, SAMPLE_RATE_HZ));
                 DiagLog.event("vehicle_speed_cfg prop=display cfg=" + dispCfg);
+                seedInitialFloatProperty(propMgr, dispCfg, PROP_PERF_VEHICLE_SPEED_DISPLAY);
             }
             if (hasPermission(app, PERM_CAR_POWERTRAIN)) {
                 Object gearCfg = getConfig.invoke(propMgr, PROP_CURRENT_GEAR);
@@ -193,6 +197,8 @@ public final class VehicleSpeedMonitor {
         rawSpeed = Float.NaN;
         displaySpeed = Float.NaN;
         currentGear = Integer.MIN_VALUE;
+        rawUpdates = 0;
+        dispUpdates = 0;
         state = nextState;
         lastDetail = detail == null ? "" : detail;
     }
@@ -225,11 +231,13 @@ public final class VehicleSpeedMonitor {
             long now = System.currentTimeMillis();
             if (propId == PROP_PERF_VEHICLE_SPEED && val instanceof Number) {
                 rawSpeed = ((Number) val).floatValue();
+                rawUpdates++;
                 lastSampleMs = now;
                 state = State.ACTIVE;
                 maybeLogSample(now);
             } else if (propId == PROP_PERF_VEHICLE_SPEED_DISPLAY && val instanceof Number) {
                 displaySpeed = ((Number) val).floatValue();
+                dispUpdates++;
                 lastSampleMs = now;
                 state = State.ACTIVE;
                 maybeLogSample(now);
@@ -289,9 +297,9 @@ public final class VehicleSpeedMonitor {
             case SUBSCRIBED:
                 return "已订阅 · 等待数据";
             case ACTIVE:
-                float v = latestSpeedRaw();
-                return Float.isNaN(v) ? "暂无数据"
-                        : String.format(Locale.US, "正常 · 原始值 %.1f", v);
+                String r = Float.isNaN(rawSpeed) ? "-" : String.format(Locale.US, "%.1f", rawSpeed);
+                String d = Float.isNaN(displaySpeed) ? "-" : String.format(Locale.US, "%.1f", displaySpeed);
+                return String.format(Locale.US, "raw=%s disp=%s (n=%d)", r, d, rawUpdates + dispUpdates);
             case STALE:
                 return "数据过期（等待刷新）";
             case ERROR:
@@ -308,6 +316,22 @@ public final class VehicleSpeedMonitor {
             return context.checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED;
         } catch (Throwable ignored) {
             return false;
+        }
+    }
+
+    /** 订阅后立即主动读一次静态初值，避免停车未触发变化回调时一直显示「等待数据」。 */
+    private void seedInitialFloatProperty(Object propMgr, Object cfg, int propId) {
+        try {
+            int areaId = 0;
+            try {
+                int[] areas = (int[]) cfg.getClass().getMethod("getAreaIds").invoke(cfg);
+                if (areas != null && areas.length > 0) areaId = areas[0];
+            } catch (Throwable ignored) {
+            }
+            Method getProp = propMgr.getClass().getMethod("getProperty", Class.class, int.class, int.class);
+            Object cpv = getProp.invoke(propMgr, Float.class, propId, areaId);
+            if (cpv != null) handlePropertyValue(cpv);
+        } catch (Throwable ignored) {
         }
     }
 

@@ -150,6 +150,30 @@ public class AdvancedSettingsDialog extends SettingSheetDialog {
             render();
         });
 
+        addRow("录音自测 (5秒)", "独立验证开麦、底噪与 AAC 编码", "开始自测", v -> {
+            Toast.makeText(getContext(), "正在自测录音 5 秒…", Toast.LENGTH_SHORT).show();
+            com.github.tvbox.osc.diag.CabinAudioRecorder.get().runSelfTest(getContext(), msg -> {
+                if (owner != null) {
+                    owner.runOnUiThread(() -> {
+                        Toast.makeText(getContext(), msg, Toast.LENGTH_LONG).show();
+                        render();
+                    });
+                }
+            });
+        });
+
+        addRow("导出诊断包", "打包全部本地日志与录音到下载目录/局域网", "导出 ZIP", v -> {
+            java.io.File zip = com.github.tvbox.osc.diag.DiagLog.exportDiagnosticZip(getContext());
+            if (zip != null && zip.isFile()) {
+                String lan = com.github.tvbox.osc.server.ControlManager.get().getAddress(true);
+                String hint = "已导出 " + (zip.length() / 1024) + "KB：" + zip.getName();
+                if (lan != null && !lan.isEmpty()) hint += "\n局域网下载：" + lan + "/diag.zip";
+                Toast.makeText(getContext(), hint, Toast.LENGTH_LONG).show();
+            } else {
+                Toast.makeText(getContext(), "导出失败：暂无可用日志", Toast.LENGTH_SHORT).show();
+            }
+        });
+
         addRow("诊断日志上传", "上传当前诊断批次到发布通道", "立即上传", v -> {
             com.github.tvbox.osc.diag.DiagLog.event("diag_upload_manual");
             com.github.tvbox.osc.diag.DiagLog.uploadNow();

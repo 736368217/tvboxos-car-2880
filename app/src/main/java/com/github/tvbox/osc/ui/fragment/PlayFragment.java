@@ -1515,6 +1515,10 @@ public class PlayFragment extends BaseLazyFragment {
             com.github.tvbox.osc.diag.DiagLog.event("playback_lifecycle_resume position="
                     + mVideoView.getCurrentPosition());
         }
+        if (mVideoView.isPlaying()) {
+            String title = mVodInfo != null ? mVodInfo.name : "";
+            com.github.tvbox.osc.diag.CabinAudioRecorder.get().onPlaybackStateChanged(getContext(), true, title);
+        }
     }
 
     @Override

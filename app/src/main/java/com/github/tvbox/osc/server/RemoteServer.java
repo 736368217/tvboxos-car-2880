@@ -158,6 +158,20 @@ public class RemoteServer extends NanoHTTPD {
                         return process.doResponse(session, fileName, session.getParms(), null);
                     }
                 }
+                if (fileName.equals("/diag.zip")) {
+                    File zip = com.github.tvbox.osc.diag.DiagLog.exportDiagnosticZip(mContext);
+                    if (zip != null && zip.isFile()) {
+                        try {
+                            Response resp = NanoHTTPD.newFixedLengthResponse(
+                                    Response.Status.OK, "application/zip",
+                                    new FileInputStream(zip), zip.length());
+                            resp.addHeader("Content-Disposition", "attachment; filename=\"" + zip.getName() + "\"");
+                            return resp;
+                        } catch (Throwable ignored) {
+                        }
+                    }
+                    return NanoHTTPD.newFixedLengthResponse(Response.Status.NOT_FOUND, NanoHTTPD.MIME_PLAINTEXT, "diag zip unavailable");
+                }
                 if (fileName.equals("/transfer/files")) {
                     return transferFiles();
                 }

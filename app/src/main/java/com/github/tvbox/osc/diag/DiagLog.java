@@ -21,9 +21,15 @@ import java.io.InputStreamReader;
 import com.github.tvbox.osc.util.OkGoHelper;
 
 import java.io.IOException;
+import android.os.Environment;
+
 import java.net.Inet4Address;
 import java.net.InetAddress;
+import java.net.InetSocketAddress;
 import java.net.Proxy;
+import java.net.Socket;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipOutputStream;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -580,13 +586,135 @@ public final class DiagLog {
         return client;
     }
 
-    /** 先走主通道；遇 IO/Socket 异常时立即用无代理系统直连兜底重试一次，消除代理/IPv6 导致的 SocketException。 */
+    private static final int[] LOCAL_PROXY_PORTS = {7890, 7897, 7891, 10809};
+
+    /** 快速探测本机 CarClash/Clash HTTP 代理端口（200 ms 超时）；未开启时 0 开销返回 -1。 */
+    private static int probeLocalProxyPort() {
+        for (int port : LOCAL_PROXY_PORTS) {
+            try (Socket s = new Socket()) {
+                s.connect(new InetSocketAddress("127.0.0.1", port), 200);
+                return port;
+            } catch (Throwable ignored) {
+            }
+        }
+        return -1;
+    }
+
+    /** 三路兜底：主通道 → 本机 CarClash 代理（若已开启）→ 无代理系统直连 IPv4 HTTP/1.1。 */
     private static Response executeWithFallback(Request request) throws IOException {
+        IOException primaryError;
         try {
             return httpClient().newCall(request).execute();
-        } catch (IOException primaryError) {
-            Log.w(TAG, "primary transport failed (" + formatError(primaryError) + "), retrying direct IPv4 HTTP/1.1");
+        } catch (IOException e) {
+            primaryError = e;
+            Log.w(TAG, "primary transport failed (" + formatError(e) + ")");
+        }
+        int proxyPort = probeLocalProxyPort();
+        if (proxyPort > 0) {
+            try {
+                OkHttpClient proxyClient = new OkHttpClient.Builder()
+                        .proxy(new Proxy(Proxy.Type.HTTP, new InetSocketAddress("127.0.0.1", proxyPort)))
+                        .protocols(Collections.singletonList(Protocol.HTTP_1_1))
+                        .retryOnConnectionFailure(true)
+                        .connectTimeout(10, TimeUnit.SECONDS)
+                        .readTimeout(20, TimeUnit.SECONDS)
+                        .writeTimeout(20, TimeUnit.SECONDS)
+                        .build();
+                return proxyClient.newCall(request).execute();
+            } catch (IOException proxyErr) {
+                Log.w(TAG, "local proxy :" + proxyPort + " failed (" + formatError(proxyErr) + ")");
+            }
+        }
+        try {
             return directFallbackClient().newCall(request).execute();
+        } catch (IOException directErr) {
+            throw new IOException(formatError(directErr), primaryError);
+        }
+    }
+
+    /** 一键打包本地全部滚动日志 + 诊断录音分片 + 运行摘要，供本地 Download 导出或局域网 /diag.zip 下载。 */
+    public static synchronized File exportDiagnosticZip(Context context) {
+        Context ctx = context != null ? context.getApplicationContext() : app;
+        if (ctx == null) return null;
+        File logDir = new File(ctx.getFilesDir(), "diaglog");
+        if (!logDir.exists()) //noinspection ResultOfMethodCallIgnored
+            logDir.mkdirs();
+        String ts = new SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(new Date());
+        File internalZip = new File(logDir, "latest-diag.zip");
+        try (ZipOutputStream zos = new ZipOutputStream(new FileOutputStream(internalZip, false))) {
+            // 1. Summary text
+            String summary = "device=" + currentDeviceId()
+                    + "
+version=" + currentAppVersion()
+                    + "
+exportedAt=" + ts
+                    + "
+diagStatus=" + status()
+                    + "
+speed=" + VehicleSpeedMonitor.get().statusSummary()
+                    + "
+cabinRec=" + CabinAudioRecorder.get().statusSummary()
+                    + "
+";
+            zos.putNextEntry(new ZipEntry("summary.txt"));
+            zos.write(summary.getBytes(UTF8));
+            zos.closeEntry();
+
+            // 2. Rolling log parts + pending meta
+            File[] logFiles = logDir.listFiles();
+            if (logFiles != null) {
+                Arrays.sort(logFiles, Comparator.comparing(File::getName));
+                for (File f : logFiles) {
+                    if (!f.isFile()) continue;
+                    String name = f.getName();
+                    if (name.endsWith(".log") || name.endsWith(".json") || name.equals("cursor.txt")) {
+                        addFileToZip(zos, "logs/" + name, f);
+                    }
+                }
+            }
+
+            // 3. Recorded cabin audio clips & sidecars
+            File audioDir = new File(logDir, "audio");
+            File[] audioFiles = audioDir.listFiles();
+            if (audioFiles != null) {
+                Arrays.sort(audioFiles, Comparator.comparing(File::getName));
+                for (File f : audioFiles) {
+                    if (f.isFile()) addFileToZip(zos, "audio/" + f.getName(), f);
+                }
+            }
+            zos.flush();
+        } catch (Throwable error) {
+            Log.w(TAG, "exportDiagnosticZip failed: " + error.getClass().getSimpleName());
+            return null;
+        }
+
+        // Copy to public Downloads if writable (best effort)
+        File targetDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS);
+        if (targetDir == null || (!targetDir.exists() && !targetDir.mkdirs()) || !targetDir.canWrite()) {
+            targetDir = ctx.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS);
+        }
+        if (targetDir != null) {
+            File out = new File(targetDir, "TVBox-Diag-" + ts + ".zip");
+            try (FileInputStream in = new FileInputStream(internalZip);
+                 FileOutputStream fos = new FileOutputStream(out, false)) {
+                byte[] buf = new byte[8192];
+                int n;
+                while ((n = in.read(buf)) > 0) fos.write(buf, 0, n);
+                return out;
+            } catch (Throwable ignored) {
+            }
+        }
+        return internalZip;
+    }
+
+    private static void addFileToZip(ZipOutputStream zos, String entryName, File file) {
+        try (FileInputStream in = new FileInputStream(file)) {
+            zos.putNextEntry(new ZipEntry(entryName));
+            byte[] buf = new byte[8192];
+            int n;
+            while ((n = in.read(buf)) > 0) zos.write(buf, 0, n);
+            zos.closeEntry();
+        } catch (Throwable ignored) {
         }
     }
 

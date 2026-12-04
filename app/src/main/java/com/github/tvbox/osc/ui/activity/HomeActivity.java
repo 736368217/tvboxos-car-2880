@@ -360,6 +360,10 @@ public class HomeActivity extends BaseActivity {
                 } else {
                     newSortData = DefaultConfig.adjustSort(ApiConfig.get().getHomeSourceBean().getKey(), new ArrayList<>(), true);
                 }
+                if (home != null && absXml != null && absXml.classes != null
+                        && absXml.classes.sortList != null && !absXml.classes.sortList.isEmpty()) {
+                    saveHomeSortCache(home.getKey(), absXml);
+                }
                 updateSortData(newSortData);
                 initViewPager(absXml);
                 updateHomeRec(absXml);
@@ -543,9 +547,50 @@ public class HomeActivity extends BaseActivity {
         }
         loadingSourceKey = home.getKey();
         if (!keepCurrentContent) {
-            showLoading();
+            AbsSortXml cached = readHomeSortCache(loadingSourceKey);
+            if (cached != null && cached.classes != null && cached.classes.sortList != null
+                    && !cached.classes.sortList.isEmpty()) {
+                showSuccess();
+                clearHomePages();
+                List<MovieSort.SortData> cachedSort = DefaultConfig.adjustSort(loadingSourceKey, cached.classes.sortList, true);
+                updateSortData(cachedSort);
+                initViewPager(cached);
+                updateHomeRec(cached);
+                if (home.getName() != null && !home.getName().isEmpty()) tvName.setText("TVBox · " + home.getName());
+                homeSortLoading = true;
+            } else {
+                showLoading();
+            }
         }
         sourceViewModel.getSort(loadingSourceKey);
+    }
+
+    private java.io.File homeSortCacheFile(String sourceKey) {
+        String key = sourceKey == null ? "default" : sourceKey;
+        return new java.io.File(getFilesDir(), "home_sort_cache_" + com.github.tvbox.osc.util.MD5.string2MD5(key) + ".json");
+    }
+
+    private void saveHomeSortCache(final String sourceKey, final AbsSortXml absXml) {
+        if (sourceKey == null || absXml == null) return;
+        new Thread(() -> {
+            try {
+                String json = new com.google.gson.Gson().toJson(absXml);
+                com.github.tvbox.osc.util.FileUtils.writeSimple(json.getBytes("UTF-8"), homeSortCacheFile(sourceKey));
+            } catch (Throwable ignored) {
+            }
+        }, "home-sort-cache").start();
+    }
+
+    private AbsSortXml readHomeSortCache(String sourceKey) {
+        try {
+            java.io.File f = homeSortCacheFile(sourceKey);
+            if (!f.isFile() || f.length() == 0) return null;
+            byte[] data = com.github.tvbox.osc.util.FileUtils.readSimple(f);
+            if (data == null || data.length == 0) return null;
+            return new com.google.gson.Gson().fromJson(new String(data, "UTF-8"), AbsSortXml.class);
+        } catch (Throwable ignored) {
+            return null;
+        }
     }
 
     private void initViewPager(AbsSortXml absXml) {
