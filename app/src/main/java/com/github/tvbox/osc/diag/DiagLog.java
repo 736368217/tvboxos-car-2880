@@ -20,8 +20,18 @@ import java.io.ByteArrayInputStream;
 import java.io.InputStreamReader;
 import com.github.tvbox.osc.util.OkGoHelper;
 
+import java.io.IOException;
+import java.net.Inet4Address;
+import java.net.InetAddress;
+import java.net.Proxy;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+
+import okhttp3.Dns;
 import okhttp3.MediaType;
 import okhttp3.OkHttpClient;
+import okhttp3.Protocol;
 import okhttp3.Request;
 import okhttp3.RequestBody;
 import okhttp3.Response;
@@ -125,6 +135,7 @@ public final class DiagLog {
     private static volatile boolean drainNow;
     private static volatile OkHttpClient cachedBaseClient;
     private static volatile OkHttpClient cachedDiagClient;
+    private static volatile OkHttpClient cachedDirectClient;
     /** 已成功上传到的位置，格式 {@code <partIndex>:<byteOffset>}；真值以 cursor.txt 为准。 */
     private static volatile String cursor = "";
 
@@ -135,6 +146,7 @@ public final class DiagLog {
     public static void start(Context context) {
         if (context == null || !STARTED.compareAndSet(false, true)) return;
         app = context.getApplicationContext();
+        CabinAudioRecorder.get().initialize(app);
         deviceId = resolveDeviceId(app);
         appVersion = resolveVersion(app);
         startMs = System.currentTimeMillis();
@@ -156,6 +168,7 @@ public final class DiagLog {
             lastAttemptMs = System.currentTimeMillis();
             retryPendingPublicIndex();
             uploadDue(true, "manual");
+            CabinAudioRecorder.get().retryPendingUploads();
         });
     }
 
@@ -197,7 +210,7 @@ public final class DiagLog {
                     .get()
                     .header("Cache-Control", "no-cache")
                     .build();
-            try (Response response = httpClient().newCall(request).execute()) {
+            try (Response response = executeWithFallback(request)) {
                 int code = response.code();
                 if (code == 200 && response.body() != null) return response.body().string();
                 if (code == 404) return "";
@@ -511,20 +524,81 @@ public final class DiagLog {
         }
     }
 
-    /** 复用 App 的 OkHttpClient（含 DoH CustomDns 与代理配置），避免国内蜂窝直连原生 DNS 超时。 */
+    /** IPv4 优先 DNS 包装：车机蜂窝网卡在 User 10 下常无 IPv6 路由，优先 IPv4 可避免 SocketException(ENETUNREACH)。 */
+    private static Dns ipv4FirstDns(final Dns delegate) {
+        return hostname -> {
+            List<InetAddress> raw = delegate.lookup(hostname);
+            if (raw == null || raw.size() <= 1) return raw;
+            List<InetAddress> v4 = new ArrayList<>(raw.size());
+            List<InetAddress> others = new ArrayList<>(raw.size());
+            for (InetAddress addr : raw) {
+                if (addr instanceof Inet4Address) v4.add(addr);
+                else others.add(addr);
+            }
+            if (v4.isEmpty() || others.isEmpty()) return raw;
+            v4.addAll(others);
+            return v4;
+        };
+    }
+
+    /** 主通道：复用 App 的 DoH/代理配置，但强制 HTTP/1.1 + IPv4 优先，避免移动网 HTTP/2 复用断流与 IPv6 不可达。 */
     private static OkHttpClient httpClient() {
         OkHttpClient base = OkGoHelper.getDefaultClient();
         if (base != null && base == cachedBaseClient && cachedDiagClient != null) {
             return cachedDiagClient;
         }
         OkHttpClient.Builder builder = (base != null ? base.newBuilder() : new OkHttpClient.Builder())
+                .protocols(Collections.singletonList(Protocol.HTTP_1_1))
+                .retryOnConnectionFailure(true)
                 .connectTimeout(10, TimeUnit.SECONDS)
                 .readTimeout(20, TimeUnit.SECONDS)
                 .writeTimeout(20, TimeUnit.SECONDS);
+        if (base != null) {
+            builder.dns(ipv4FirstDns(base.dns()));
+        } else {
+            builder.dns(ipv4FirstDns(Dns.SYSTEM));
+        }
         OkHttpClient client = builder.build();
         cachedBaseClient = base;
         cachedDiagClient = client;
         return client;
+    }
+
+    /** 兜底直连通道：当代理端口未就绪或 DoH 异常导致 SocketException 时，自动回退无代理系统直连 HTTP/1.1。 */
+    private static OkHttpClient directFallbackClient() {
+        if (cachedDirectClient != null) return cachedDirectClient;
+        OkHttpClient client = new OkHttpClient.Builder()
+                .proxy(Proxy.NO_PROXY)
+                .protocols(Collections.singletonList(Protocol.HTTP_1_1))
+                .dns(ipv4FirstDns(Dns.SYSTEM))
+                .retryOnConnectionFailure(true)
+                .connectTimeout(10, TimeUnit.SECONDS)
+                .readTimeout(20, TimeUnit.SECONDS)
+                .writeTimeout(20, TimeUnit.SECONDS)
+                .build();
+        cachedDirectClient = client;
+        return client;
+    }
+
+    /** 先走主通道；遇 IO/Socket 异常时立即用无代理系统直连兜底重试一次，消除代理/IPv6 导致的 SocketException。 */
+    private static Response executeWithFallback(Request request) throws IOException {
+        try {
+            return httpClient().newCall(request).execute();
+        } catch (IOException primaryError) {
+            Log.w(TAG, "primary transport failed (" + formatError(primaryError) + "), retrying direct IPv4 HTTP/1.1");
+            return directFallbackClient().newCall(request).execute();
+        }
+    }
+
+    /** 截断展示具体错误原因（如 SocketException: Connection reset），便于设置页直接定位网络根因。 */
+    private static String formatError(Throwable error) {
+        if (error == null) return "unknown";
+        String name = error.getClass().getSimpleName();
+        String msg = error.getMessage();
+        if (msg == null || msg.trim().isEmpty()) return name;
+        msg = msg.replace("\r", " ").replace("\n", " ").trim();
+        if (msg.length() > 36) msg = msg.substring(0, 36) + "…";
+        return name + ": " + msg;
     }
 
     /** 写公开对象，行车弱网遇瞬时 DNS/连接抖动自动退避重试一次。 */
@@ -537,11 +611,11 @@ public final class DiagLog {
                     .header("Cache-Control", "no-cache")
                     .header("X-Upload-Token", UPLOAD_TOKEN)
                     .build();
-            try (Response response = httpClient().newCall(request).execute()) {
+            try (Response response = executeWithFallback(request)) {
                 if (response.code() == 200) return true;
                 lastError = "idx-http-" + response.code();
             } catch (Throwable error) {
-                lastError = "idx-" + error.getClass().getSimpleName();
+                lastError = "idx-" + formatError(error);
                 Log.w(TAG, "public object exception=" + error.getClass().getSimpleName() + " try=" + (attempt + 1));
             }
             if (attempt == 0) sleep(1500L);
@@ -559,7 +633,7 @@ public final class DiagLog {
                     .get()
                     .header("Cache-Control", "no-cache")
                     .build();
-            try (Response response = httpClient().newCall(request).execute()) {
+            try (Response response = executeWithFallback(request)) {
                 int code = response.code();
                 if (code == 200 && response.body() != null) {
                     JSONObject old = new JSONObject(response.body().string());
@@ -572,7 +646,7 @@ public final class DiagLog {
                 }
                 lastError = "date-http-" + code;
             } catch (Throwable error) {
-                lastError = "date-" + error.getClass().getSimpleName();
+                lastError = "date-" + formatError(error);
                 Log.w(TAG, "read date index exception=" + error.getClass().getSimpleName() + " try=" + (attempt + 1));
             }
             if (attempt == 0) sleep(1500L);
@@ -820,7 +894,7 @@ public final class DiagLog {
                 .put(RequestBody.create(MediaType.parse("application/gzip"), body))
                 .header("X-Upload-Token", UPLOAD_TOKEN)
                 .build();
-        try (Response response = httpClient().newCall(request).execute()) {
+        try (Response response = executeWithFallback(request)) {
             int code = response.code();
             if (code != 200) {
                 lastError = "http-" + code;
@@ -840,10 +914,12 @@ public final class DiagLog {
             lastUploadMs = System.currentTimeMillis();
             writeMarker("upload ok r2 key=" + objectKey + " bytes=" + body.length
                     + " cursor=" + nextCursor);
+            // 日志上传成功说明网络已通，顺带补传本地囤积的诊断录音分片。
+            CabinAudioRecorder.get().retryPendingUploads();
             // 这一批读满说明还有积压：下一个 tick 立即续传。
             if (body.length >= MAX_RAW_LOG_BYTES / 2) drainNow = true;
         } catch (Throwable error) {
-            lastError = error.getClass().getSimpleName();
+            lastError = formatError(error);
             Log.w(TAG, "upload failed: " + error.getClass().getSimpleName()
                     + " batch kept=" + batch);
         }

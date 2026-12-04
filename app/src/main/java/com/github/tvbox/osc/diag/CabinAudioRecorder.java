@@ -25,6 +25,7 @@ import org.json.JSONObject;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
+import java.io.FileOutputStream;
 import java.nio.ByteBuffer;
 import java.nio.charset.Charset;
 import java.text.SimpleDateFormat;
@@ -100,6 +101,7 @@ public final class CabinAudioRecorder {
     private volatile String currentTitle = "";
     private volatile String activeSourceName = "-";
     private volatile String lastUploadSummary = "尚未上传";
+    private volatile float lastKnownNoiseFloorDb = Float.NaN;
     private volatile int activeSessionId = -1;
     private volatile boolean yieldRequested;
     private volatile long lastYieldEventMs;
@@ -111,6 +113,7 @@ public final class CabinAudioRecorder {
     private volatile String uploadedDay = "";
 
     private Thread captureThread;
+    private volatile File activeSliceFile;
     private volatile boolean stopRequested;
     private int captureGeneration;
     private AudioManager.AudioRecordingCallback recordingCallback;
@@ -121,6 +124,10 @@ public final class CabinAudioRecorder {
 
     public static CabinAudioRecorder get() {
         return INSTANCE;
+    }
+
+    void initialize(Context context) {
+        if (context != null) appContext = context.getApplicationContext();
     }
 
     public static boolean isEnabled() {
@@ -205,10 +212,58 @@ public final class CabinAudioRecorder {
 
     public String statusSummary() {
         if (!isEnabled()) return "已关闭";
-        String noise = Float.isNaN(noiseEstimator.noiseFloorDb())
+        float nf = noiseEstimator.noiseFloorDb();
+        if (!Float.isNaN(nf)) lastKnownNoiseFloorDb = nf;
+        float shown = !Float.isNaN(nf) ? nf : lastKnownNoiseFloorDb;
+        String noise = Float.isNaN(shown)
                 ? "-"
-                : String.format(Locale.US, "%.1fdB", noiseEstimator.noiseFloorDb());
-        return state.name() + " · 底噪 " + noise + " · " + lastUploadSummary;
+                : String.format(Locale.US, "%.1fdB", shown);
+        int pending = countPendingClips();
+        String pendingPart = pending > 0 ? (" · 待传" + pending + "段") : "";
+        return state.name() + " · 底噪 " + noise + pendingPart + " · " + lastUploadSummary;
+    }
+
+    private int countPendingClips() {
+        if (appContext == null) return 0;
+        File[] files = audioDir().listFiles((d, n) -> n.endsWith(".m4a.json"));
+        return files == null ? 0 : files.length;
+    }
+
+    /** 补传离线或因网络抖动滞留在本地的录音分片（由 DiagLog 上传成功或手动立即上传触发）。 */
+    public void retryPendingUploads() {
+        if (appContext == null) return;
+        uploader.execute(() -> {
+            prepareLegacyClipsForRetry();
+            File[] metas = audioDir().listFiles((d, n) -> n.endsWith(".m4a.json"));
+            if (metas == null || metas.length == 0) return;
+            Arrays.sort(metas, Comparator.comparingLong(File::lastModified));
+            int sent = 0;
+            for (File metaFile : metas) {
+                if (sent >= 6) break;
+                ClipMeta meta = loadSidecarMeta(metaFile);
+                if (meta == null) {
+                    String name = metaFile.getName();
+                    File audioFile = new File(metaFile.getParentFile(), name.substring(0, name.length() - 5));
+                    if (!audioFile.isFile()) {
+                        //noinspection ResultOfMethodCallIgnored
+                        metaFile.delete();
+                    } else {
+                        Log.w(TAG, "pending sidecar unreadable; keep clip=" + audioFile.getName());
+                    }
+                    continue;
+                }
+                if (!meta.file.isFile()) {
+                    //noinspection ResultOfMethodCallIgnored
+                    metaFile.delete();
+                    continue;
+                }
+                if (!uploadClip(meta)) {
+                    // 网络仍不通时提前退出，避免无谓连续超时
+                    break;
+                }
+                sent++;
+            }
+        });
     }
 
     private void setState(State next) {
@@ -234,18 +289,25 @@ public final class CabinAudioRecorder {
         captureThread.start();
     }
 
-    private void retryLocalClips() {
+    private void prepareLegacyClipsForRetry() {
         File[] files = audioDir().listFiles((dir, name) -> name.endsWith(".m4a"));
         if (files == null) return;
         for (File file : files) {
-            if (!file.isFile() || file.length() <= 1024 || file.length() > MAX_UPLOAD_BYTES) continue;
-            final String day = new SimpleDateFormat("yyyy-MM-dd", Locale.US).format(new Date(file.lastModified()));
-            final ClipMeta retry = new ClipMeta(file, day, file.lastModified(), 0L,
+            if (!file.isFile() || file.equals(activeSliceFile)
+                    || file.length() <= 1024 || file.length() > MAX_UPLOAD_BYTES) continue;
+            File sidecar = sidecarFor(file);
+            ClipMeta existing = sidecar.isFile() ? loadSidecarMeta(sidecar) : null;
+            if (existing != null && existing.file.isFile()) continue;
+            String day = new SimpleDateFormat("yyyy-MM-dd", Locale.US).format(new Date(file.lastModified()));
+            ClipMeta legacy = new ClipMeta(file, day, file.lastModified(), 0L,
                     CarEnhance.audioProcessingMode().label, Math.round(CarEnhance.appGain() * 100),
                     VehicleSpeedMonitor.get().latestSpeedRaw(), VehicleSpeedMonitor.get().latestDisplaySpeedRaw(),
                     VehicleSpeedMonitor.get().currentState().name(), noiseEstimator.noiseFloorDb(),
                     activeSourceName, silencedEvents.get(), yieldEvents.get(), "");
-            uploader.execute(() -> uploadClip(retry));
+            if (!saveSidecarMeta(legacy)) {
+                lastUploadSummary = "待传信息保存失败";
+                DiagLog.event("cabin_audio_sidecar_failed");
+            }
         }
     }
 
@@ -394,6 +456,8 @@ public final class CabinAudioRecorder {
 
                     float playDb = AudioGainProcessor.latestOutputRmsDb();
                     noiseEstimator.processFrame(pcm, read, playDb);
+                    float curFloor = noiseEstimator.noiseFloorDb();
+                    if (!Float.isNaN(curFloor)) lastKnownNoiseFloorDb = curFloor;
                     if (noiseEstimator.consecutiveZeroFrames() == 100) {
                         silencedEvents.incrementAndGet();
                         setState(State.SILENCED);
@@ -437,7 +501,14 @@ public final class CabinAudioRecorder {
                 Log.w(TAG, "captureLoop error: " + error.getClass().getSimpleName());
                 sleepQuietly(3_000L);
             } finally {
-                if (slice != null) slice.abort();
+                if (slice != null) {
+                    try {
+                        slice.abort();
+                    } catch (Throwable ignored) {
+                    } finally {
+                        clearActiveSlice(slice.outputFile);
+                    }
+                }
                 activeSessionId = -1;
                 try {
                     record.stop();
@@ -465,23 +536,37 @@ public final class CabinAudioRecorder {
     }
 
     private AacSliceWriter createSliceWriter() {
+        File output = null;
         try {
             pruneLocalCache();
-            File out = new File(audioDir(), "clip-" + System.currentTimeMillis() + ".m4a");
-            return new AacSliceWriter(out, SAMPLE_RATE, BIT_RATE);
+            output = new File(audioDir(), "clip-" + System.currentTimeMillis() + ".m4a");
+            markActiveSlice(output);
+            return new AacSliceWriter(output, SAMPLE_RATE, BIT_RATE);
         } catch (Throwable error) {
+            clearActiveSlice(output);
             Log.w(TAG, "createSliceWriter failed: " + error.getClass().getSimpleName());
             return null;
         }
+    }
+    private synchronized void markActiveSlice(File file) {
+        activeSliceFile = file;
+    }
+
+    private synchronized void clearActiveSlice(File file) {
+        if (file != null && file.equals(activeSliceFile)) activeSliceFile = null;
     }
 
     private void finishAndQueueUpload(AacSliceWriter slice, long durationMs) {
         if (slice == null) return;
         File file = slice.finish();
-        if (file == null || !file.isFile()) return;
+        if (file == null || !file.isFile()) {
+            clearActiveSlice(slice.outputFile);
+            return;
+        }
         if (durationMs < MIN_UPLOAD_DURATION_MS || file.length() <= 1024 || file.length() > MAX_UPLOAD_BYTES) {
             //noinspection ResultOfMethodCallIgnored
             file.delete();
+            clearActiveSlice(file);
             return;
         }
         String today = new SimpleDateFormat("yyyy-MM-dd", Locale.US).format(new Date());
@@ -492,6 +577,7 @@ public final class CabinAudioRecorder {
         if (uploadedToday.get() >= MAX_DAILY_CLIPS) {
             //noinspection ResultOfMethodCallIgnored
             file.delete();
+            clearActiveSlice(file);
             return;
         }
 
@@ -509,22 +595,31 @@ public final class CabinAudioRecorder {
                 activeSourceName,
                 silencedEvents.get(),
                 yieldEvents.get(),
-                currentTitle);
+                "");
 
+        boolean sidecarSaved = saveSidecarMeta(meta);
+        clearActiveSlice(file);
+        if (!sidecarSaved) {
+            lastUploadSummary = "待传信息保存失败";
+            DiagLog.event("cabin_audio_sidecar_failed");
+        }
         uploader.execute(() -> uploadClip(meta));
     }
 
-    private void uploadClip(ClipMeta meta) {
+    private boolean uploadClip(ClipMeta meta) {
         try {
             byte[] bytes = readFileBytes(meta.file);
-            if (bytes.length == 0 || bytes.length > MAX_UPLOAD_BYTES) return;
+            if (bytes.length == 0 || bytes.length > MAX_UPLOAD_BYTES) {
+                deleteClipAndSidecar(meta.file);
+                return true;
+            }
             String device = DiagLog.currentDeviceId();
             String objectKey = "logs/tvboxos-car-2880/audio/" + device + "-" + meta.timestampMs + ".m4a";
             boolean ok = DiagLog.putDiagObject(objectKey, bytes, "audio/mp4");
             if (!ok) {
                 lastUploadSummary = "上传失败（待重试）";
                 DiagLog.event("cabin_audio_upload_failed bytes=" + bytes.length);
-                return;
+                return false;
             }
 
             JSONObject record = new JSONObject();
@@ -552,18 +647,87 @@ public final class CabinAudioRecorder {
             if (!latestOk || !dateOk) {
                 lastUploadSummary = "索引待重试";
                 DiagLog.event("cabin_audio_index_pending latest=" + latestOk + " date=" + dateOk);
-                return;
+                return false;
             }
 
             uploadedToday.incrementAndGet();
             lastUploadSummary = new SimpleDateFormat("HH:mm:ss", Locale.US).format(new Date(meta.timestampMs))
                     + " (" + (bytes.length / 1024) + "KB)";
             DiagLog.event("cabin_audio_uploaded key=" + objectKey + " bytes=" + bytes.length);
-            //noinspection ResultOfMethodCallIgnored
-            meta.file.delete();
+            deleteClipAndSidecar(meta.file);
+            return true;
         } catch (Throwable error) {
             lastUploadSummary = "异常 " + error.getClass().getSimpleName();
             Log.w(TAG, "uploadClip failed: " + error.getClass().getSimpleName());
+            return false;
+        }
+    }
+
+    private static File sidecarFor(File m4aFile) {
+        return new File(m4aFile.getParentFile(), m4aFile.getName() + ".json");
+    }
+
+    private static void deleteClipAndSidecar(File m4aFile) {
+        if (m4aFile == null) return;
+        //noinspection ResultOfMethodCallIgnored
+        m4aFile.delete();
+        //noinspection ResultOfMethodCallIgnored
+        sidecarFor(m4aFile).delete();
+    }
+
+    private static boolean saveSidecarMeta(ClipMeta meta) {
+        try {
+            JSONObject obj = new JSONObject();
+            obj.put("date", meta.date);
+            obj.put("timestampMs", meta.timestampMs);
+            obj.put("durationMs", meta.durationMs);
+            obj.put("audioMode", meta.audioMode);
+            obj.put("appGainPct", meta.appGainPct);
+            obj.put("speedState", meta.speedState);
+            if (!Float.isNaN(meta.speedRaw)) obj.put("speedRaw", meta.speedRaw);
+            if (!Float.isNaN(meta.speedDisplayRaw)) obj.put("speedDisplayRaw", meta.speedDisplayRaw);
+            if (!Float.isNaN(meta.noiseFloorDb)) obj.put("noiseFloorDb", meta.noiseFloorDb);
+            obj.put("micSource", meta.micSource);
+            obj.put("silencedCount", meta.silencedCount);
+            obj.put("yieldCount", meta.yieldCount);
+            try (FileOutputStream out = new FileOutputStream(sidecarFor(meta.file), false)) {
+                out.write(obj.toString().getBytes(UTF8));
+                out.flush();
+                out.getFD().sync();
+            }
+            return true;
+        } catch (Throwable error) {
+            Log.w(TAG, "saveSidecarMeta failed: " + error.getClass().getSimpleName());
+            return false;
+        }
+    }
+
+    private static ClipMeta loadSidecarMeta(File sidecarFile) {
+        try {
+            String name = sidecarFile.getName();
+            if (!name.endsWith(".m4a.json")) return null;
+            File m4a = new File(sidecarFile.getParentFile(), name.substring(0, name.length() - 5));
+            JSONObject obj = new JSONObject(new String(readFileBytes(sidecarFile), UTF8));
+            float speedRaw = obj.has("speedRaw") ? (float) obj.optDouble("speedRaw", Double.NaN) : Float.NaN;
+            float speedDisp = obj.has("speedDisplayRaw") ? (float) obj.optDouble("speedDisplayRaw", Double.NaN) : Float.NaN;
+            float noiseDb = obj.has("noiseFloorDb") ? (float) obj.optDouble("noiseFloorDb", Double.NaN) : Float.NaN;
+            return new ClipMeta(
+                    m4a,
+                    obj.optString("date", new SimpleDateFormat("yyyy-MM-dd", Locale.US).format(new Date())),
+                    obj.optLong("timestampMs", m4a.lastModified()),
+                    obj.optLong("durationMs", 60_000L),
+                    obj.optString("audioMode", ""),
+                    obj.optInt("appGainPct", 100),
+                    speedRaw,
+                    speedDisp,
+                    obj.optString("speedState", "INIT"),
+                    noiseDb,
+                    obj.optString("micSource", "-"),
+                    obj.optInt("silencedCount", 0),
+                    obj.optInt("yieldCount", 0),
+                    obj.optString("title", ""));
+        } catch (Throwable error) {
+            return null;
         }
     }
 
@@ -605,8 +769,14 @@ public final class CabinAudioRecorder {
         for (File f : files) total += f.length();
         for (File f : files) {
             if (total <= MAX_LOCAL_CACHE_BYTES) break;
+            if (!f.getName().endsWith(".m4a")) continue;
             long len = f.length();
-            if (f.delete()) total -= len;
+            File sidecar = sidecarFor(f);
+            long sideLen = sidecar.isFile() ? sidecar.length() : 0L;
+            if (f.delete()) {
+                total -= len;
+                if (sidecar.isFile() && sidecar.delete()) total -= sideLen;
+            }
         }
     }
 
