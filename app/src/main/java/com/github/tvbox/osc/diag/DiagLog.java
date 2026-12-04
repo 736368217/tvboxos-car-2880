@@ -99,8 +99,29 @@ public final class DiagLog {
     /** 进程内实际可用的基址：谁成功就粘住谁，公开索引里的链接随之同源。 */
     private static volatile String activeBase = ALIYUN_BASE;
 
-    private static String alternateBase(String base) {
-        return ALIYUN_BASE.equals(base) ? R2_BASE : ALIYUN_BASE;
+    /** 回落到备用通道后，最多每 5 分钟重试一次主通道，避免长期粘在备用链上。 */
+    private static final long PRIMARY_RETRY_MS = 5L * 60L * 1000L;
+    private static volatile long primaryRetryAfterMs;
+
+    /** 通道优先顺序：主通道正常或到了重试窗口就先试主通道，否则先走当前可用通道。 */
+    private static String[] preferredBases() {
+        long now = System.currentTimeMillis();
+        if (ALIYUN_BASE.equals(activeBase) || now >= primaryRetryAfterMs) {
+            if (!ALIYUN_BASE.equals(activeBase)) primaryRetryAfterMs = now + PRIMARY_RETRY_MS;
+            return new String[]{ALIYUN_BASE, R2_BASE};
+        }
+        return new String[]{R2_BASE, ALIYUN_BASE};
+    }
+
+    private static void onBaseSucceeded(String base) {
+        if (!base.equals(activeBase)) {
+            Log.w(TAG, "channel switched to " + base);
+            writeMarker("diag channel=" + base);
+        }
+        activeBase = base;
+        if (!ALIYUN_BASE.equals(base)) {
+            primaryRetryAfterMs = System.currentTimeMillis() + PRIMARY_RETRY_MS;
+        }
     }
     private static final String PRODUCT = "tvbox";
     private static final String CLIENT_VERSION = "diag-public-r103";
@@ -220,7 +241,7 @@ public final class DiagLog {
 
     /** 读公开对象：先当前通道，404 或异常再换另一条通道，避免主备分叉时读不到索引。 */
     static String getDiagObjectText(String objectKey) {
-        for (String base : new String[]{activeBase, alternateBase(activeBase)}) {
+        for (String base : preferredBases()) {
             for (int attempt = 0; attempt < 2; attempt++) {
                 Request request = new Request.Builder()
                         .url(base + objectKey + "?ts=" + System.currentTimeMillis())
@@ -741,7 +762,7 @@ public final class DiagLog {
     /** 写公开对象：先主通道（阿里云直连），失败再回落 R2；成功通道记为 activeBase，索引链接随之同源。 */
     private static boolean putPublicObject(String objectKey, byte[] data, String contentType) {
         MediaType mediaType = MediaType.parse(contentType);
-        for (String base : new String[]{activeBase, alternateBase(activeBase)}) {
+        for (String base : preferredBases()) {
             for (int attempt = 0; attempt < 2; attempt++) {
                 Request request = new Request.Builder()
                         .url(base + objectKey)
@@ -751,11 +772,7 @@ public final class DiagLog {
                         .build();
                 try (Response response = executeWithFallback(request)) {
                     if (response.code() == 200) {
-                        if (!base.equals(activeBase)) {
-                            Log.w(TAG, "channel switched to " + base);
-                            writeMarker("diag channel=" + base);
-                        }
-                        activeBase = base;
+                        onBaseSucceeded(base);
                         return true;
                     }
                     lastError = "idx-http-" + response.code();
