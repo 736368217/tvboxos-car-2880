@@ -15,6 +15,7 @@
 - systemd 单元 `tvbox-diag.service`：只监听 `127.0.0.1:7081`，令牌放 `/etc/tvbox-diag.env`（0600），`NoNewPrivileges`/`ProtectSystem=strict`/`ReadWritePaths=/var/lib/tvbox-diag`。
 - nginx 新增 `server_name 47.98.97.102` 的 80 端口站点，用 `location ^~ /logs/tvboxos-car-2880/` 反代到 7081；**不改动**已有 `173070.xyz` / `dsh-*` / `turnloom` 站点，也不占用被 frps 使用的 7080。
 - `/etc/cron.daily/tvbox-diag-cleanup`：保留 `*latest.json`，删除 14 天前的历史日志与录音。
+- 可复现的部署文件已随仓库保存：`car/handover/aliyun-diag/`（`server.py`、`tvbox-diag.service`、`tvbox-diag.conf`、`tvbox-diag-cleanup`、`tvbox-diag.env.example`，不含任何令牌）。
 - 部署自检（公网、真实路径）：正确令牌 `PUT` → 200，公开 `GET` → 原文，错误令牌 → 403，路径穿越 → 404，缺失对象 → 404。
 
 ### 客户端
