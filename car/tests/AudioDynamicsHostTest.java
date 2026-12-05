@@ -271,6 +271,28 @@ public final class AudioDynamicsHostTest {
         check(Math.abs(afterBass - outQ) <= 2.5,
                 "V8 dialog gate resists bass burst ducking: before=" + outQ + " after=" + afterBass);
 
+        // Whispered low-bitrate anti-pumping & gain cap check (r108):
+        // After a long quiet pause (-55 dBFS), re-entering whispered dialogue (-39 dBFS) must NOT
+        // snap gain abruptly in a single packet and total gain must stay capped <= +16 dB (~6.3x).
+        AudioGainProcessor pW = AudioGainProcessor.create();
+        pW.setMode(Mode.CAR_DIALOGUE_V8);
+        pW.configure(new AudioFormat(48000, 2, C.ENCODING_PCM_16BIT));
+        pW.flush();
+        short[] normalSpeech = toneFreq(48000, 2, 100, .0891, 1000.0); // -24 dBFS
+        short[] deepPause = toneFreq(48000, 2, 100, .0020, 1000.0);    // -57 dBFS (below gate)
+        short[] whisper = toneFreq(48000, 2, 100, .0158, 1000.0);      // -39 dBFS (whispered dialogue)
+        settle(pW, normalSpeech, 40);
+        settle(pW, deepPause, 45); // 4.5 s pause -> past 2.5 s hold, gate smoothly releasing
+        short[] firstWhisper = run(pW, whisper);
+        short[] settledWhisper = settle(pW, whisper, 30);
+        double firstWhisperGainDb = db(firstWhisper, 0) - db(whisper, 0);
+        double settledWhisperGainDb = db(settledWhisper, 0) - db(whisper, 0);
+        check(settledWhisperGainDb <= 16.0,
+                "V8 whisper boost stays capped <= 16 dB (no +20 dB SBR over-push): " + settledWhisperGainDb);
+        check(firstWhisperGainDb <= settledWhisperGainDb + 1.0,
+                "V8 gate re-entry does not overshoot on first whisper packet: first=" + firstWhisperGainDb
+                        + " settled=" + settledWhisperGainDb);
+
         // Preference round-trip for Mode.CAR_DIALOGUE_V8 (id=3)
         check(Mode.fromPreference(3, false) == Mode.CAR_DIALOGUE_V8, "V8 preference id=3 round-trip");
         check(Mode.CAR_HIGHWAY.nextPreset() == Mode.CAR_DIALOGUE_V8, "V8 in nextPreset cycle");

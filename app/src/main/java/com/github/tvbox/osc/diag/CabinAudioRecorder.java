@@ -10,6 +10,7 @@ import android.media.AudioRecord;
 import android.media.AudioRecordingConfiguration;
 import android.media.MediaCodec;
 import android.media.MediaCodecInfo;
+import android.media.MediaCodecList;
 import android.media.MediaFormat;
 import android.media.MediaMuxer;
 import android.media.MediaRecorder;
@@ -109,6 +110,8 @@ public final class CabinAudioRecorder {
     private volatile String lastDiagError = "";
     private volatile CaptureConfig lastWorkingConfig;
     private volatile boolean inputDevicesLogged;
+    private volatile boolean otherSessionsLogged;
+    private volatile boolean encoderLogged;
     private volatile int lastTriedConfigs;
 
     public interface SelfTestCallback {
@@ -346,8 +349,9 @@ public final class CabinAudioRecorder {
             public void onRecordingConfigChanged(List<AudioRecordingConfiguration> configs) {
                 if (configs == null) return;
                 int mySession = activeSessionId;
-                boolean competing = false;
+                boolean competingCall = false;
                 boolean silenced = false;
+                StringBuilder otherDesc = null;
                 for (AudioRecordingConfiguration cfg : configs) {
                     int sid = cfg.getClientAudioSessionId();
                     if (mySession > 0 && sid == mySession) {
@@ -355,17 +359,31 @@ public final class CabinAudioRecorder {
                             silenced = true;
                         }
                     } else {
-                        // Another client (car AI ASR, phone, VoIP, BT SCO) is actively recording.
-                        competing = true;
+                        int srcType = cfg.getClientAudioSource();
+                        if (!otherSessionsLogged) {
+                            if (otherDesc == null) otherDesc = new StringBuilder();
+                            else otherDesc.append(',');
+                            otherDesc.append("sid=").append(sid).append("/src=").append(srcType);
+                        }
+                        // B01 keeps an always-on background voice/hotword session while concurrent
+                        // capture is enabled (silenced=false). Only proactively yield on active
+                        // voice/VoIP call sources or when Android actually silences our session.
+                        if (isActiveCallSource(srcType)) {
+                            competingCall = true;
+                        }
                     }
                 }
-                if (competing || silenced) {
+                if (!otherSessionsLogged && otherDesc != null) {
+                    otherSessionsLogged = true;
+                    DiagLog.event("cabin_rec_other_sessions " + otherDesc);
+                }
+                if (competingCall || silenced) {
                     lastYieldEventMs = System.currentTimeMillis();
                     if (!yieldRequested) {
                         yieldRequested = true;
-                        if (competing) yieldEvents.incrementAndGet();
+                        if (competingCall) yieldEvents.incrementAndGet();
                         if (silenced) silencedEvents.incrementAndGet();
-                        DiagLog.event("cabin_rec_yield competing=" + competing + " silenced=" + silenced);
+                        DiagLog.event("cabin_rec_yield call=" + competingCall + " silenced=" + silenced);
                     }
                 }
             }
@@ -389,6 +407,13 @@ public final class CabinAudioRecorder {
             callbackRegistered = false;
             recordingCallback = null;
         }
+    }
+
+    private static boolean isActiveCallSource(int audioSource) {
+        return audioSource == MediaRecorder.AudioSource.VOICE_COMMUNICATION
+                || audioSource == MediaRecorder.AudioSource.VOICE_CALL
+                || audioSource == MediaRecorder.AudioSource.VOICE_UPLINK
+                || audioSource == MediaRecorder.AudioSource.VOICE_DOWNLINK;
     }
 
     private static final class CaptureConfig {
@@ -761,7 +786,12 @@ public final class CabinAudioRecorder {
             pruneLocalCache();
             output = new File(audioDir(), "clip-" + System.currentTimeMillis() + ".m4a");
             markActiveSlice(output);
-            return new AacSliceWriter(output, SAMPLE_RATE, BIT_RATE);
+            AacSliceWriter writer = new AacSliceWriter(output, SAMPLE_RATE, BIT_RATE);
+            if (!encoderLogged) {
+                encoderLogged = true;
+                DiagLog.event("cabin_rec_encoder name=" + writer.codecName);
+            }
+            return writer;
         } catch (Throwable error) {
             clearActiveSlice(output);
             lastDiagError = "编码失败:" + error.getClass().getSimpleName();
@@ -1147,12 +1177,48 @@ public final class CabinAudioRecorder {
     private static final class AacSliceWriter {
         private final File outputFile;
         private final int sampleRate;
+        final String codecName;
         private final MediaCodec codec;
         private final MediaMuxer muxer;
         private final MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
         private int trackIndex = -1;
         private boolean muxerStarted;
         private long totalSamples;
+
+        private static MediaCodec createPreferredAacEncoder() throws Exception {
+            String[] preferred = {"c2.android.aac.encoder", "OMX.google.aac.encoder"};
+            for (String name : preferred) {
+                try {
+                    return MediaCodec.createByCodecName(name);
+                } catch (Throwable ignored) {
+                }
+            }
+            try {
+                MediaCodecInfo[] infos = new MediaCodecList(MediaCodecList.REGULAR_CODECS).getCodecInfos();
+                for (MediaCodecInfo ci : infos) {
+                    if (!ci.isEncoder()) continue;
+                    boolean supportsAac = false;
+                    for (String type : ci.getSupportedTypes()) {
+                        if (MediaFormat.MIMETYPE_AUDIO_AAC.equalsIgnoreCase(type)) {
+                            supportsAac = true;
+                            break;
+                        }
+                    }
+                    if (!supportsAac) continue;
+                    boolean sw = (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && ci.isSoftwareOnly())
+                            || ci.getName().startsWith("c2.android.")
+                            || ci.getName().startsWith("OMX.google.");
+                    if (sw) {
+                        try {
+                            return MediaCodec.createByCodecName(ci.getName());
+                        } catch (Throwable ignored) {
+                        }
+                    }
+                }
+            } catch (Throwable ignored) {
+            }
+            return MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_AAC);
+        }
 
         AacSliceWriter(File outputFile, int sampleRate, int bitRate) throws Exception {
             this.outputFile = outputFile;
@@ -1161,7 +1227,8 @@ public final class CabinAudioRecorder {
             format.setInteger(MediaFormat.KEY_AAC_PROFILE, MediaCodecInfo.CodecProfileLevel.AACObjectLC);
             format.setInteger(MediaFormat.KEY_BIT_RATE, bitRate);
             format.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 8192);
-            codec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_AAC);
+            codec = createPreferredAacEncoder();
+            codecName = codec.getName();
             codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
             codec.start();
             muxer = new MediaMuxer(outputFile.getAbsolutePath(), MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4);

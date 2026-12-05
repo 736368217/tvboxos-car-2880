@@ -44,6 +44,7 @@ public final class VehicleSpeedMonitor {
         SUBSCRIBED,
         ACTIVE,
         STALE,
+        STATIC_STUB,
         ERROR
     }
 
@@ -94,7 +95,8 @@ public final class VehicleSpeedMonitor {
             stopInternal(State.NO_PERMISSION, "missing CAR_SPEED");
             return;
         }
-        if (started && (state == State.SUBSCRIBED || state == State.ACTIVE || state == State.STALE)) {
+        if (started && (state == State.SUBSCRIBED || state == State.ACTIVE
+                || state == State.STALE || state == State.STATIC_STUB)) {
             return;
         }
         startInternal(app);
@@ -228,6 +230,7 @@ public final class VehicleSpeedMonitor {
      * the VHAL value and timestamp remain static.
      */
     private void pollLoop(int generation) {
+        int staticZeroTsStreak = 0;
         while (generation == pollGeneration) {
             try {
                 Thread.sleep(POLL_INTERVAL_MS);
@@ -250,22 +253,38 @@ public final class VehicleSpeedMonitor {
             }
             long now = System.currentTimeMillis();
             if (lastCallbackMs > 0 && now - lastCallbackMs < CALLBACK_QUIET_MS) {
+                staticZeroTsStreak = 0;
                 continue;
             }
             boolean anyChanged = false;
+            boolean allZeroTs = true;
             String rawInfo = "-";
             String dispInfo = "-";
             if (wantRaw) {
                 PollResult r = pollFloatProperty(pm, PROP_PERF_VEHICLE_SPEED, rArea, true);
                 anyChanged |= r.changed;
+                if (r.timestampNs > 0) allZeroTs = false;
                 rawInfo = r.desc;
             }
             if (wantDisp) {
                 PollResult d = pollFloatProperty(pm, PROP_PERF_VEHICLE_SPEED_DISPLAY, dArea, false);
                 anyChanged |= d.changed;
+                if (d.timestampNs > 0) allZeroTs = false;
                 dispInfo = d.desc;
             }
-            if (!anyChanged && now - lastStaticPollLogMs >= STATIC_POLL_LOG_MS) {
+            if (anyChanged) {
+                staticZeroTsStreak = 0;
+            } else if (lastCallbackMs == 0L && allZeroTs) {
+                staticZeroTsStreak++;
+                // Confirmed uninitialized VHAL stub (ts=0 across 3 polls, zero callbacks):
+                // stop polling cleanly instead of spinning every 2 s.
+                if (staticZeroTsStreak >= 3) {
+                    state = State.STATIC_STUB;
+                    lastDetail = "VHAL ts=0 static stub";
+                    DiagLog.event("vehicle_speed_static_stub raw=" + rawInfo + " disp=" + dispInfo + " poller=stopped");
+                    return;
+                }
+            } else if (now - lastStaticPollLogMs >= STATIC_POLL_LOG_MS) {
                 lastStaticPollLogMs = now;
                 DiagLog.event("vehicle_speed_poll_static raw=" + rawInfo + " disp=" + dispInfo
                         + " cbUpdates=" + (rawUpdates + dispUpdates));
@@ -277,12 +296,12 @@ public final class VehicleSpeedMonitor {
         try {
             Method getProp = pm.getClass().getMethod("getProperty", Class.class, int.class, int.class);
             Object cpv = getProp.invoke(pm, Float.class, propId, areaId);
-            if (cpv == null) return new PollResult(false, "null");
+            if (cpv == null) return new PollResult(false, 0L, "null");
             int status = ((Number) cpv.getClass().getMethod("getStatus").invoke(cpv)).intValue();
             long ts = extractTimestampNs(cpv);
             Object valObj = cpv.getClass().getMethod("getValue").invoke(cpv);
             if (status != STATUS_AVAILABLE || !(valObj instanceof Number)) {
-                return new PollResult(false, "status=" + status);
+                return new PollResult(false, ts, "status=" + status);
             }
             float val = ((Number) valObj).floatValue();
             float prevVal = isRaw ? rawSpeed : displaySpeed;
@@ -293,19 +312,21 @@ public final class VehicleSpeedMonitor {
             if (changed) {
                 handlePropertyValue(cpv, false);
             }
-            return new PollResult(changed, String.format(Locale.US, "%.2f@%d", val, ts));
+            return new PollResult(changed, ts, String.format(Locale.US, "%.2f@%d", val, ts));
         } catch (Throwable error) {
             Throwable cause = error.getCause() != null ? error.getCause() : error;
-            return new PollResult(false, "err:" + cause.getClass().getSimpleName());
+            return new PollResult(false, -1L, "err:" + cause.getClass().getSimpleName());
         }
     }
 
     private static final class PollResult {
         final boolean changed;
+        final long timestampNs;
         final String desc;
 
-        PollResult(boolean changed, String desc) {
+        PollResult(boolean changed, long timestampNs, String desc) {
             this.changed = changed;
+            this.timestampNs = timestampNs;
             this.desc = desc;
         }
     }
@@ -447,6 +468,8 @@ public final class VehicleSpeedMonitor {
                 String r = Float.isNaN(rawSpeed) ? "-" : String.format(Locale.US, "%.1f", rawSpeed);
                 String d = Float.isNaN(displaySpeed) ? "-" : String.format(Locale.US, "%.1f", displaySpeed);
                 return String.format(Locale.US, "raw=%s disp=%s (n=%d)", r, d, rawUpdates + dispUpdates);
+            case STATIC_STUB:
+                return "车型未提供实时车速（静态占位）";
             case STALE:
                 if (!Float.isNaN(rawSpeed) || !Float.isNaN(displaySpeed)) {
                     String sr = Float.isNaN(rawSpeed) ? "-" : String.format(Locale.US, "%.1f", rawSpeed);
