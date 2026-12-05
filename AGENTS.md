@@ -22,4 +22,4 @@
 
 ## 当前状态
 
-2026-12-04：当前已发布 **3.1.0-car.7-r106 / versionCode 78**，PR #11 已合入 `main`（合并提交 `3a668c7c`，合入前修复 `69704a7f`），R2 和 GitHub 资产均已整包回读验签，设备安装 SHA 一致。诊断上传主通道已切到阿里云 `http://47.98.97.102/`（R2 域名降为备用并每 5 分钟回试主通道），导出诊断包、录音自测、车速双值计数的实现与验收边界见 `car/handover/R106-ALIYUN-DIAG-CHANNEL-RELEASE.md`。
+2026-12-05：当前已发布 **3.1.0-car.7-r107 / versionCode 79**，PR #12 已合入 `main`（合并提交 `fbc3f36b`，head `f6a5afb`），R2 和 GitHub 资产均已整包回读验签，设备安装 SHA 一致。舱内录音自适应开麦与重采样、车速 10 Hz + 兜底轮询判别、阿里云接收端 4 MiB 上限的实现与验收边界见 `car/handover/R107-AUDIO-PROBE-SPEED-POLL-RELEASE.md`。
