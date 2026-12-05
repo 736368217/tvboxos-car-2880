@@ -16,7 +16,8 @@ import java.util.Locale;
  *
  * <p>Uses reflection against platform {@code android.car} so the APK compiles cleanly without
  * an external {@code android.car.jar} and degrades gracefully on non-automotive devices.
- * Strictly distinguishes permission denied / unsupported / stale from a valid {@code 0.0} speed.</p>
+ * Strictly distinguishes permission denied / unsupported / stale / static stub from a valid
+ * live {@code 0.0} speed.</p>
  */
 public final class VehicleSpeedMonitor {
 
@@ -28,9 +29,12 @@ public final class VehicleSpeedMonitor {
     public static final int PROP_PERF_VEHICLE_SPEED_DISPLAY = 291504648;
     public static final int PROP_CURRENT_GEAR = 289408001;
     private static final int STATUS_AVAILABLE = 0;
-    private static final float SAMPLE_RATE_HZ = 5.0f;
+    private static final float SAMPLE_RATE_HZ = 10.0f;
     private static final long STALE_TIMEOUT_MS = 15_000L;
     private static final long LOG_INTERVAL_MS = 10_000L;
+    private static final long POLL_INTERVAL_MS = 2_000L;
+    private static final long CALLBACK_QUIET_MS = 5_000L;
+    private static final long STATIC_POLL_LOG_MS = 30_000L;
 
     public enum State {
         INIT,
@@ -53,12 +57,22 @@ public final class VehicleSpeedMonitor {
     private volatile int rawUpdates;
     private volatile int dispUpdates;
     private volatile long lastSampleMs;
+    private volatile long lastCallbackMs;
     private volatile long lastLogMs;
+    private volatile long lastStaticPollLogMs;
+    private volatile long lastRawTimestampNs = Long.MIN_VALUE;
+    private volatile long lastDispTimestampNs = Long.MIN_VALUE;
     private volatile float lastLoggedSpeed = Float.NaN;
 
     private Object carObj;
     private Object propertyManager;
     private Object callbackProxy;
+    private boolean hasRawProp;
+    private boolean hasDispProp;
+    private int rawAreaId;
+    private int dispAreaId;
+    private Thread pollThread;
+    private volatile int pollGeneration;
     private boolean started;
 
     private VehicleSpeedMonitor() {
@@ -132,15 +146,25 @@ public final class VehicleSpeedMonitor {
 
             Method registerCb = pmClass.getMethod("registerCallback", cbInterface, int.class, float.class);
             boolean anyRegistered = false;
+            boolean rawOk = false;
+            boolean dispOk = false;
+            int rArea = 0;
+            int dArea = 0;
             if (rawCfg != null) {
-                anyRegistered |= Boolean.TRUE.equals(registerCb.invoke(propMgr, proxy, PROP_PERF_VEHICLE_SPEED, SAMPLE_RATE_HZ));
-                DiagLog.event("vehicle_speed_cfg prop=raw cfg=" + rawCfg);
-                seedInitialFloatProperty(propMgr, rawCfg, PROP_PERF_VEHICLE_SPEED);
+                rArea = extractPrimaryAreaId(rawCfg);
+                float rate = clampRate(rawCfg, SAMPLE_RATE_HZ);
+                rawOk = Boolean.TRUE.equals(registerCb.invoke(propMgr, proxy, PROP_PERF_VEHICLE_SPEED, rate));
+                anyRegistered |= rawOk;
+                DiagLog.event("vehicle_speed_cfg prop=raw rate=" + rate + " reg=" + rawOk + " cfg=" + rawCfg);
+                seedInitialFloatProperty(propMgr, rArea, PROP_PERF_VEHICLE_SPEED, "raw");
             }
             if (dispCfg != null) {
-                anyRegistered |= Boolean.TRUE.equals(registerCb.invoke(propMgr, proxy, PROP_PERF_VEHICLE_SPEED_DISPLAY, SAMPLE_RATE_HZ));
-                DiagLog.event("vehicle_speed_cfg prop=display cfg=" + dispCfg);
-                seedInitialFloatProperty(propMgr, dispCfg, PROP_PERF_VEHICLE_SPEED_DISPLAY);
+                dArea = extractPrimaryAreaId(dispCfg);
+                float rate = clampRate(dispCfg, SAMPLE_RATE_HZ);
+                dispOk = Boolean.TRUE.equals(registerCb.invoke(propMgr, proxy, PROP_PERF_VEHICLE_SPEED_DISPLAY, rate));
+                anyRegistered |= dispOk;
+                DiagLog.event("vehicle_speed_cfg prop=display rate=" + rate + " reg=" + dispOk + " cfg=" + dispCfg);
+                seedInitialFloatProperty(propMgr, dArea, PROP_PERF_VEHICLE_SPEED_DISPLAY, "display");
             }
             if (hasPermission(app, PERM_CAR_POWERTRAIN)) {
                 Object gearCfg = getConfig.invoke(propMgr, PROP_CURRENT_GEAR);
@@ -158,10 +182,17 @@ public final class VehicleSpeedMonitor {
             this.carObj = car;
             this.propertyManager = propMgr;
             this.callbackProxy = proxy;
+            this.hasRawProp = rawCfg != null;
+            this.hasDispProp = dispCfg != null;
+            this.rawAreaId = rArea;
+            this.dispAreaId = dArea;
             this.started = true;
-            this.state = State.SUBSCRIBED;
-            this.lastDetail = "subscribed 5Hz";
-            DiagLog.event("vehicle_speed_subscribed raw=" + (rawCfg != null) + " display=" + (dispCfg != null));
+            if (this.state != State.ACTIVE) {
+                this.state = State.SUBSCRIBED;
+            }
+            this.lastDetail = "subscribed 10Hz";
+            startFallbackPollerLocked();
+            DiagLog.event("vehicle_speed_subscribed raw=" + rawOk + " display=" + dispOk + " rate=" + SAMPLE_RATE_HZ);
         } catch (ClassNotFoundException noCarLib) {
             stopInternal(State.SERVICE_UNAVAILABLE, "android.car not present");
         } catch (SecurityException denied) {
@@ -180,7 +211,111 @@ public final class VehicleSpeedMonitor {
         }
     }
 
+    private void startFallbackPollerLocked() {
+        final int gen = ++pollGeneration;
+        if (pollThread != null) {
+            pollThread.interrupt();
+            pollThread = null;
+        }
+        pollThread = new Thread(() -> pollLoop(gen), "vehicle-speed-poll");
+        pollThread.setDaemon(true);
+        pollThread.start();
+    }
+
+    /**
+     * When {@code onChangeEvent} is silent (e.g. OEM VHAL does not push continuous updates),
+     * periodically polls {@code getProperty} to either recover live speed or confirm whether
+     * the VHAL value and timestamp remain static.
+     */
+    private void pollLoop(int generation) {
+        while (generation == pollGeneration) {
+            try {
+                Thread.sleep(POLL_INTERVAL_MS);
+            } catch (InterruptedException ignored) {
+                if (generation != pollGeneration) return;
+            }
+            if (generation != pollGeneration) return;
+            Object pm;
+            boolean wantRaw;
+            boolean wantDisp;
+            int rArea;
+            int dArea;
+            synchronized (this) {
+                if (!started || propertyManager == null || generation != pollGeneration) return;
+                pm = propertyManager;
+                wantRaw = hasRawProp;
+                wantDisp = hasDispProp;
+                rArea = rawAreaId;
+                dArea = dispAreaId;
+            }
+            long now = System.currentTimeMillis();
+            if (lastCallbackMs > 0 && now - lastCallbackMs < CALLBACK_QUIET_MS) {
+                continue;
+            }
+            boolean anyChanged = false;
+            String rawInfo = "-";
+            String dispInfo = "-";
+            if (wantRaw) {
+                PollResult r = pollFloatProperty(pm, PROP_PERF_VEHICLE_SPEED, rArea, true);
+                anyChanged |= r.changed;
+                rawInfo = r.desc;
+            }
+            if (wantDisp) {
+                PollResult d = pollFloatProperty(pm, PROP_PERF_VEHICLE_SPEED_DISPLAY, dArea, false);
+                anyChanged |= d.changed;
+                dispInfo = d.desc;
+            }
+            if (!anyChanged && now - lastStaticPollLogMs >= STATIC_POLL_LOG_MS) {
+                lastStaticPollLogMs = now;
+                DiagLog.event("vehicle_speed_poll_static raw=" + rawInfo + " disp=" + dispInfo
+                        + " cbUpdates=" + (rawUpdates + dispUpdates));
+            }
+        }
+    }
+
+    private PollResult pollFloatProperty(Object pm, int propId, int areaId, boolean isRaw) {
+        try {
+            Method getProp = pm.getClass().getMethod("getProperty", Class.class, int.class, int.class);
+            Object cpv = getProp.invoke(pm, Float.class, propId, areaId);
+            if (cpv == null) return new PollResult(false, "null");
+            int status = ((Number) cpv.getClass().getMethod("getStatus").invoke(cpv)).intValue();
+            long ts = extractTimestampNs(cpv);
+            Object valObj = cpv.getClass().getMethod("getValue").invoke(cpv);
+            if (status != STATUS_AVAILABLE || !(valObj instanceof Number)) {
+                return new PollResult(false, "status=" + status);
+            }
+            float val = ((Number) valObj).floatValue();
+            float prevVal = isRaw ? rawSpeed : displaySpeed;
+            long prevTs = isRaw ? lastRawTimestampNs : lastDispTimestampNs;
+            boolean changed = Float.isNaN(prevVal)
+                    || Math.abs(val - prevVal) >= 0.05f
+                    || (ts > 0 && prevTs > 0 && ts != prevTs);
+            if (changed) {
+                handlePropertyValue(cpv, false);
+            }
+            return new PollResult(changed, String.format(Locale.US, "%.2f@%d", val, ts));
+        } catch (Throwable error) {
+            Throwable cause = error.getCause() != null ? error.getCause() : error;
+            return new PollResult(false, "err:" + cause.getClass().getSimpleName());
+        }
+    }
+
+    private static final class PollResult {
+        final boolean changed;
+        final String desc;
+
+        PollResult(boolean changed, String desc) {
+            this.changed = changed;
+            this.desc = desc;
+        }
+    }
+
     private void stopInternal(State nextState, String detail) {
+        pollGeneration++;
+        if (pollThread != null) {
+            pollThread.interrupt();
+            pollThread = null;
+        }
         if (propertyManager != null && callbackProxy != null) {
             try {
                 Class<?> cbInterface = Class.forName("android.car.hardware.property.CarPropertyManager$CarPropertyEventCallback");
@@ -193,12 +328,18 @@ public final class VehicleSpeedMonitor {
         propertyManager = null;
         callbackProxy = null;
         carObj = null;
+        hasRawProp = false;
+        hasDispProp = false;
         started = false;
         rawSpeed = Float.NaN;
         displaySpeed = Float.NaN;
         currentGear = Integer.MIN_VALUE;
         rawUpdates = 0;
         dispUpdates = 0;
+        lastCallbackMs = 0L;
+        lastRawTimestampNs = Long.MIN_VALUE;
+        lastDispTimestampNs = Long.MIN_VALUE;
+        lastStaticPollLogMs = 0L;
         state = nextState;
         lastDetail = detail == null ? "" : detail;
     }
@@ -208,7 +349,7 @@ public final class VehicleSpeedMonitor {
         public Object invoke(Object proxy, Method method, Object[] args) {
             String name = method.getName();
             if ("onChangeEvent".equals(name) && args != null && args.length == 1 && args[0] != null) {
-                handlePropertyValue(args[0]);
+                handlePropertyValue(args[0], true);
             } else if ("onErrorEvent".equals(name) && args != null && args.length >= 2) {
                 DiagLog.event("vehicle_speed_prop_error prop=" + args[0] + " area=" + args[1]);
             } else if ("toString".equals(name)) {
@@ -222,25 +363,29 @@ public final class VehicleSpeedMonitor {
         }
     }
 
-    private void handlePropertyValue(Object cpv) {
+    private void handlePropertyValue(Object cpv, boolean fromCallback) {
         try {
             int propStatus = ((Number) cpv.getClass().getMethod("getStatus").invoke(cpv)).intValue();
             if (propStatus != STATUS_AVAILABLE) return;
             int propId = ((Number) cpv.getClass().getMethod("getPropertyId").invoke(cpv)).intValue();
             Object val = cpv.getClass().getMethod("getValue").invoke(cpv);
+            long tsNs = extractTimestampNs(cpv);
             long now = System.currentTimeMillis();
+            if (fromCallback) lastCallbackMs = now;
             if (propId == PROP_PERF_VEHICLE_SPEED && val instanceof Number) {
                 rawSpeed = ((Number) val).floatValue();
+                if (tsNs > 0) lastRawTimestampNs = tsNs;
                 rawUpdates++;
                 lastSampleMs = now;
                 state = State.ACTIVE;
-                maybeLogSample(now);
+                maybeLogSample(now, fromCallback ? "cb" : "poll");
             } else if (propId == PROP_PERF_VEHICLE_SPEED_DISPLAY && val instanceof Number) {
                 displaySpeed = ((Number) val).floatValue();
+                if (tsNs > 0) lastDispTimestampNs = tsNs;
                 dispUpdates++;
                 lastSampleMs = now;
                 state = State.ACTIVE;
-                maybeLogSample(now);
+                maybeLogSample(now, fromCallback ? "cb" : "poll");
             } else if (propId == PROP_CURRENT_GEAR && val instanceof Number) {
                 currentGear = ((Number) val).intValue();
             }
@@ -249,7 +394,7 @@ public final class VehicleSpeedMonitor {
         }
     }
 
-    private void maybeLogSample(long now) {
+    private void maybeLogSample(long now, String src) {
         float primary = !Float.isNaN(rawSpeed) ? rawSpeed : displaySpeed;
         if (Float.isNaN(primary)) return;
         boolean deltaBig = Float.isNaN(lastLoggedSpeed) || Math.abs(primary - lastLoggedSpeed) >= 3.0f;
@@ -257,10 +402,12 @@ public final class VehicleSpeedMonitor {
             lastLogMs = now;
             lastLoggedSpeed = primary;
             DiagLog.event(String.format(Locale.US,
-                    "vehicle_speed raw=%s disp=%s gear=%s",
+                    "vehicle_speed src=%s raw=%s disp=%s gear=%s n=%d",
+                    src,
                     Float.isNaN(rawSpeed) ? "-" : String.format(Locale.US, "%.2f", rawSpeed),
                     Float.isNaN(displaySpeed) ? "-" : String.format(Locale.US, "%.2f", displaySpeed),
-                    currentGear == Integer.MIN_VALUE ? "-" : String.valueOf(currentGear)));
+                    currentGear == Integer.MIN_VALUE ? "-" : String.valueOf(currentGear),
+                    rawUpdates + dispUpdates));
         }
     }
 
@@ -301,6 +448,11 @@ public final class VehicleSpeedMonitor {
                 String d = Float.isNaN(displaySpeed) ? "-" : String.format(Locale.US, "%.1f", displaySpeed);
                 return String.format(Locale.US, "raw=%s disp=%s (n=%d)", r, d, rawUpdates + dispUpdates);
             case STALE:
+                if (!Float.isNaN(rawSpeed) || !Float.isNaN(displaySpeed)) {
+                    String sr = Float.isNaN(rawSpeed) ? "-" : String.format(Locale.US, "%.1f", rawSpeed);
+                    String sd = Float.isNaN(displaySpeed) ? "-" : String.format(Locale.US, "%.1f", displaySpeed);
+                    return String.format(Locale.US, "静态值 raw=%s disp=%s (无更新)", sr, sd);
+                }
                 return "数据过期（等待刷新）";
             case ERROR:
                 return "异常 · " + lastDetail;
@@ -319,19 +471,52 @@ public final class VehicleSpeedMonitor {
         }
     }
 
-    /** 订阅后立即主动读一次静态初值，避免停车未触发变化回调时一直显示「等待数据」。 */
-    private void seedInitialFloatProperty(Object propMgr, Object cfg, int propId) {
+    private static int extractPrimaryAreaId(Object cfg) {
         try {
-            int areaId = 0;
-            try {
-                int[] areas = (int[]) cfg.getClass().getMethod("getAreaIds").invoke(cfg);
-                if (areas != null && areas.length > 0) areaId = areas[0];
-            } catch (Throwable ignored) {
-            }
+            int[] areas = (int[]) cfg.getClass().getMethod("getAreaIds").invoke(cfg);
+            if (areas != null && areas.length > 0) return areas[0];
+        } catch (Throwable ignored) {
+        }
+        return 0;
+    }
+
+    private static float clampRate(Object cfg, float desired) {
+        try {
+            float minR = ((Number) cfg.getClass().getMethod("getMinSampleRate").invoke(cfg)).floatValue();
+            float maxR = ((Number) cfg.getClass().getMethod("getMaxSampleRate").invoke(cfg)).floatValue();
+            if (maxR > 0f && desired > maxR) desired = maxR;
+            if (minR > 0f && desired < minR) desired = minR;
+        } catch (Throwable ignored) {
+        }
+        return desired;
+    }
+
+    private static long extractTimestampNs(Object cpv) {
+        try {
+            Object ts = cpv.getClass().getMethod("getTimestamp").invoke(cpv);
+            if (ts instanceof Number) return ((Number) ts).longValue();
+        } catch (Throwable ignored) {
+        }
+        return -1L;
+    }
+
+    /** 订阅后立即主动读一次静态初值，并记录状态/时间戳/异常，便于区分无更新与真实值。 */
+    private void seedInitialFloatProperty(Object propMgr, int areaId, int propId, String label) {
+        try {
             Method getProp = propMgr.getClass().getMethod("getProperty", Class.class, int.class, int.class);
             Object cpv = getProp.invoke(propMgr, Float.class, propId, areaId);
-            if (cpv != null) handlePropertyValue(cpv);
-        } catch (Throwable ignored) {
+            if (cpv == null) {
+                DiagLog.event("vehicle_speed_seed prop=" + label + " result=null");
+                return;
+            }
+            int st = ((Number) cpv.getClass().getMethod("getStatus").invoke(cpv)).intValue();
+            long ts = extractTimestampNs(cpv);
+            Object val = cpv.getClass().getMethod("getValue").invoke(cpv);
+            DiagLog.event("vehicle_speed_seed prop=" + label + " status=" + st + " val=" + val + " ts=" + ts);
+            handlePropertyValue(cpv, false);
+        } catch (Throwable error) {
+            Throwable cause = error.getCause() != null ? error.getCause() : error;
+            DiagLog.event("vehicle_speed_seed prop=" + label + " err=" + cause.getClass().getSimpleName());
         }
     }
 

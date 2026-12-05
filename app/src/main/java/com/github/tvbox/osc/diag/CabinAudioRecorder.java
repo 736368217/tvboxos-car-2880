@@ -3,6 +3,7 @@ package com.github.tvbox.osc.diag;
 import android.Manifest;
 import android.content.Context;
 import android.content.pm.PackageManager;
+import android.media.AudioDeviceInfo;
 import android.media.AudioFormat;
 import android.media.AudioManager;
 import android.media.AudioRecord;
@@ -29,10 +30,13 @@ import java.io.FileOutputStream;
 import java.nio.ByteBuffer;
 import java.nio.charset.Charset;
 import java.text.SimpleDateFormat;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
 import java.util.Date;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.Locale;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -103,6 +107,9 @@ public final class CabinAudioRecorder {
     private volatile String lastUploadSummary = "尚未上传";
     private volatile float lastKnownNoiseFloorDb = Float.NaN;
     private volatile String lastDiagError = "";
+    private volatile CaptureConfig lastWorkingConfig;
+    private volatile boolean inputDevicesLogged;
+    private volatile int lastTriedConfigs;
 
     public interface SelfTestCallback {
         void onResult(String summary);
@@ -384,32 +391,219 @@ public final class CabinAudioRecorder {
         }
     }
 
-    private AudioRecord openAudioRecord() {
-        int minBuf = AudioRecord.getMinBufferSize(SAMPLE_RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT);
-        int bufSize = Math.max(minBuf * 2, FRAME_SAMPLES * 2 * 8);
-        int[] sources = {MediaRecorder.AudioSource.VOICE_RECOGNITION, MediaRecorder.AudioSource.DEFAULT};
-        String[] names = {"VOICE_RECOGNITION", "DEFAULT"};
+    private static final class CaptureConfig {
+        final int source;
+        final String sourceName;
+        final int sampleRate;
+        final int channelMask;
+        final int channelIndexMask;
+        final int channelCount;
+        final String desc;
+
+        CaptureConfig(int source, String sourceName, int sampleRate,
+                      int channelMask, int channelIndexMask, int channelCount) {
+            this.source = source;
+            this.sourceName = sourceName;
+            this.sampleRate = sampleRate;
+            this.channelMask = channelMask;
+            this.channelIndexMask = channelIndexMask;
+            this.channelCount = Math.max(1, channelCount);
+            String maskTag = channelIndexMask != 0
+                    ? ("idx0x" + Integer.toHexString(channelIndexMask))
+                    : ("m0x" + Integer.toHexString(channelMask));
+            this.desc = sourceName + "@" + (sampleRate / 1000) + "k/" + this.channelCount + "ch(" + maskTag + ")";
+        }
+
+        String key() {
+            return source + ":" + sampleRate + ":" + channelMask + ":" + channelIndexMask;
+        }
+    }
+
+    private static final class OpenedCapture {
+        final AudioRecord record;
+        final CaptureConfig config;
+
+        OpenedCapture(AudioRecord record, CaptureConfig config) {
+            this.record = record;
+            this.config = config;
+        }
+    }
+
+    private void logInputDevicesOnce(Context ctx, boolean force) {
+        if (ctx == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return;
+        if (!force && inputDevicesLogged) return;
+        inputDevicesLogged = true;
+        try {
+            AudioManager am = (AudioManager) ctx.getSystemService(Context.AUDIO_SERVICE);
+            if (am == null) return;
+            AudioDeviceInfo[] devs = am.getDevices(AudioManager.GET_DEVICES_INPUTS);
+            if (devs == null || devs.length == 0) {
+                DiagLog.event("cabin_rec_input_dev count=0");
+                return;
+            }
+            for (AudioDeviceInfo d : devs) {
+                DiagLog.event("cabin_rec_input_dev id=" + d.getId()
+                        + " type=" + d.getType()
+                        + " name=" + d.getProductName()
+                        + " rates=" + Arrays.toString(d.getSampleRates())
+                        + " ch=" + Arrays.toString(d.getChannelCounts())
+                        + " masks=" + formatHexArray(d.getChannelMasks())
+                        + " idxMasks=" + formatHexArray(d.getChannelIndexMasks()));
+            }
+        } catch (Throwable error) {
+            Log.w(TAG, "logInputDevicesOnce failed: " + error.getClass().getSimpleName());
+        }
+    }
+
+    private static String formatHexArray(int[] arr) {
+        if (arr == null || arr.length == 0) return "[]";
+        StringBuilder sb = new StringBuilder("[");
+        for (int i = 0; i < arr.length; i++) {
+            if (i > 0) sb.append(',');
+            sb.append("0x").append(Integer.toHexString(arr[i]));
+        }
+        return sb.append(']').toString();
+    }
+
+    private List<CaptureConfig> buildCandidateConfigs(Context ctx) {
+        List<CaptureConfig> list = new ArrayList<>();
+        Set<String> seen = new LinkedHashSet<>();
+
+        CaptureConfig cached = lastWorkingConfig;
+        if (cached != null) {
+            list.add(cached);
+            seen.add(cached.key());
+        }
+
+        int[] sources = {
+                MediaRecorder.AudioSource.VOICE_RECOGNITION,
+                MediaRecorder.AudioSource.MIC,
+                MediaRecorder.AudioSource.CAMCORDER,
+                MediaRecorder.AudioSource.UNPROCESSED,
+                MediaRecorder.AudioSource.DEFAULT
+        };
+        String[] sourceNames = {"VOICE_RECOGNITION", "MIC", "CAMCORDER", "UNPROCESSED", "DEFAULT"};
+        int[][] standardFormats = {
+                {16_000, AudioFormat.CHANNEL_IN_MONO, 1},
+                {48_000, AudioFormat.CHANNEL_IN_STEREO, 2},
+                {48_000, AudioFormat.CHANNEL_IN_MONO, 1},
+                {16_000, AudioFormat.CHANNEL_IN_STEREO, 2},
+                {44_100, AudioFormat.CHANNEL_IN_STEREO, 2},
+                {44_100, AudioFormat.CHANNEL_IN_MONO, 1}
+        };
         for (int i = 0; i < sources.length; i++) {
+            for (int[] fmt : standardFormats) {
+                addCandidate(list, seen, new CaptureConfig(sources[i], sourceNames[i], fmt[0], fmt[1], 0, fmt[2]));
+            }
+        }
+
+        // Device-advertised fallback for automotive multi-mic arrays (e.g. 4-ch index mask 0x0f @ 48 kHz).
+        if (ctx != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            try {
+                AudioManager am = (AudioManager) ctx.getSystemService(Context.AUDIO_SERVICE);
+                AudioDeviceInfo[] devs = am != null ? am.getDevices(AudioManager.GET_DEVICES_INPUTS) : null;
+                if (devs != null) {
+                    for (AudioDeviceInfo d : devs) {
+                        int[] rates = d.getSampleRates();
+                        if (rates == null || rates.length == 0) rates = new int[]{48_000, 16_000};
+                        int[] idxMasks = d.getChannelIndexMasks();
+                        int[] chMasks = d.getChannelMasks();
+                        for (int sIdx = 0; sIdx < 2; sIdx++) { // VOICE_RECOGNITION, MIC
+                            for (int r : rates) {
+                                if (r < 8_000 || r > 48_000) continue;
+                                if (idxMasks != null) {
+                                    for (int im : idxMasks) {
+                                        int bits = Integer.bitCount(im);
+                                        if (bits >= 1 && bits <= 8) {
+                                            addCandidate(list, seen, new CaptureConfig(
+                                                    sources[sIdx], sourceNames[sIdx], r, 0, im, bits));
+                                        }
+                                    }
+                                }
+                                if (chMasks != null) {
+                                    for (int cm : chMasks) {
+                                        int ch = cm == AudioFormat.CHANNEL_IN_MONO ? 1
+                                                : (cm == AudioFormat.CHANNEL_IN_STEREO ? 2 : 0);
+                                        if (ch > 0) {
+                                            addCandidate(list, seen, new CaptureConfig(
+                                                    sources[sIdx], sourceNames[sIdx], r, cm, 0, ch));
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        return list;
+    }
+
+    private static void addCandidate(List<CaptureConfig> list, Set<String> seen, CaptureConfig cfg) {
+        if (seen.add(cfg.key())) list.add(cfg);
+    }
+
+    private OpenedCapture openAudioRecord(Context ctx) {
+        List<CaptureConfig> candidates = buildCandidateConfigs(ctx);
+        lastTriedConfigs = candidates.size();
+        for (CaptureConfig cfg : candidates) {
             AudioRecord rec = null;
             try {
-                rec = new AudioRecord(sources[i], SAMPLE_RATE, AudioFormat.CHANNEL_IN_MONO,
-                        AudioFormat.ENCODING_PCM_16BIT, bufSize);
-                if (rec.getState() == AudioRecord.STATE_INITIALIZED) {
-                    activeSourceName = names[i];
-                    return rec;
+                int minBuf;
+                if (cfg.channelIndexMask != 0) {
+                    minBuf = (cfg.sampleRate / 10) * cfg.channelCount * 2;
+                } else {
+                    minBuf = AudioRecord.getMinBufferSize(cfg.sampleRate, cfg.channelMask, AudioFormat.ENCODING_PCM_16BIT);
+                    if (minBuf <= 0) {
+                        minBuf = (cfg.sampleRate / 10) * cfg.channelCount * 2;
+                    }
                 }
-                rec.release();
+                int frameBytes = Math.max(FRAME_SAMPLES, cfg.sampleRate / 50) * cfg.channelCount * 2;
+                int bufSize = Math.max(minBuf * 2, frameBytes * 8);
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                    AudioFormat.Builder fmtBuilder = new AudioFormat.Builder()
+                            .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                            .setSampleRate(cfg.sampleRate);
+                    if (cfg.channelIndexMask != 0) {
+                        fmtBuilder.setChannelIndexMask(cfg.channelIndexMask);
+                    } else {
+                        fmtBuilder.setChannelMask(cfg.channelMask);
+                    }
+                    rec = new AudioRecord.Builder()
+                            .setAudioSource(cfg.source)
+                            .setAudioFormat(fmtBuilder.build())
+                            .setBufferSizeInBytes(bufSize)
+                            .build();
+                } else if (cfg.channelIndexMask == 0) {
+                    rec = new AudioRecord(cfg.source, cfg.sampleRate, cfg.channelMask,
+                            AudioFormat.ENCODING_PCM_16BIT, bufSize);
+                }
+                if (rec != null && rec.getState() == AudioRecord.STATE_INITIALIZED) {
+                    lastWorkingConfig = cfg;
+                    activeSourceName = cfg.desc;
+                    return new OpenedCapture(rec, cfg);
+                }
+                if (rec != null) rec.release();
             } catch (Throwable error) {
                 if (rec != null) try { rec.release(); } catch (Throwable ignored) {}
-                Log.w(TAG, "openAudioRecord failed src=" + names[i] + " err=" + error.getClass().getSimpleName());
+                Log.w(TAG, "openAudioRecord failed cfg=" + cfg.desc + " err=" + error.getClass().getSimpleName());
             }
         }
         return null;
     }
 
+    private static long openFailBackoffMs(int streak) {
+        if (streak <= 1) return 5_000L;
+        if (streak == 2) return 15_000L;
+        if (streak == 3) return 30_000L;
+        return 60_000L;
+    }
+
     private void captureLoop(int generation) {
-        short[] pcm = new short[FRAME_SAMPLES];
         noiseEstimator.reset();
+        logInputDevicesOnce(appContext, false);
+        int openFailStreak = 0;
         while (!stopRequested && generation == captureGeneration && isEnabled() && playbackActive) {
             if (yieldRequested) {
                 setState(State.SUSPENDED_FOR_AI);
@@ -425,14 +619,25 @@ public final class CabinAudioRecorder {
                 break;
             }
 
-            AudioRecord record = openAudioRecord();
-            if (record == null) {
+            OpenedCapture opened = openAudioRecord(appContext);
+            if (opened == null) {
+                openFailStreak++;
+                long backoff = openFailBackoffMs(openFailStreak);
                 setState(State.INTERRUPTED);
-                lastDiagError = "开麦失败";
-                DiagLog.event("cabin_rec_open_failed");
-                sleepQuietly(5_000L);
+                lastDiagError = "开麦失败(" + lastTriedConfigs + "组)";
+                DiagLog.event("cabin_rec_open_failed tried=" + lastTriedConfigs
+                        + " streak=" + openFailStreak + " backoffMs=" + backoff);
+                sleepQuietly(backoff);
                 continue;
             }
+            openFailStreak = 0;
+
+            AudioRecord record = opened.record;
+            CaptureConfig cfg = opened.config;
+            PcmResampler resampler = new PcmResampler(cfg.sampleRate, cfg.channelCount, SAMPLE_RATE);
+            int rawFrameSamples = Math.max(FRAME_SAMPLES, cfg.sampleRate / 50) * cfg.channelCount;
+            short[] rawBuf = new short[rawFrameSamples];
+            short[] monoBuf = new short[resampler.maxOutputSamples(rawFrameSamples)];
 
             activeSessionId = record.getAudioSessionId();
             AacSliceWriter slice = null;
@@ -445,14 +650,16 @@ public final class CabinAudioRecorder {
                     setState(State.RUNNING);
                 }
                 lastDiagError = "";
-                DiagLog.event("cabin_rec_started src=" + activeSourceName + " session=" + activeSessionId);
+                DiagLog.event("cabin_rec_started src=" + cfg.desc
+                        + " sr=" + cfg.sampleRate + " ch=" + cfg.channelCount
+                        + " session=" + activeSessionId);
 
                 slice = createSliceWriter();
                 long sliceStartMs = System.currentTimeMillis();
                 long lastNoiseLogMs = sliceStartMs;
 
                 while (!stopRequested && generation == captureGeneration && !yieldRequested && isEnabled() && playbackActive) {
-                    int read = record.read(pcm, 0, pcm.length);
+                    int read = record.read(rawBuf, 0, rawBuf.length);
                     if (read == AudioRecord.ERROR_DEAD_OBJECT || read == AudioRecord.ERROR_INVALID_OPERATION) {
                         setState(State.INTERRUPTED);
                         DiagLog.event("cabin_rec_dead_object code=" + read);
@@ -463,8 +670,11 @@ public final class CabinAudioRecorder {
                         continue;
                     }
 
+                    int monoCount = resampler.process(rawBuf, read, monoBuf);
+                    if (monoCount <= 0) continue;
+
                     float playDb = AudioGainProcessor.latestOutputRmsDb();
-                    noiseEstimator.processFrame(pcm, read, playDb);
+                    noiseEstimator.processFrame(monoBuf, monoCount, playDb);
                     float curFloor = noiseEstimator.noiseFloorDb();
                     if (!Float.isNaN(curFloor)) lastKnownNoiseFloorDb = curFloor;
                     if (noiseEstimator.consecutiveZeroFrames() == 100) {
@@ -476,7 +686,7 @@ public final class CabinAudioRecorder {
                     }
 
                     if (slice != null) {
-                        slice.writePcm(pcm, read);
+                        slice.writePcm(monoBuf, monoCount);
                     }
 
                     long now = System.currentTimeMillis();
@@ -815,16 +1025,25 @@ public final class CabinAudioRecorder {
             return;
         }
         uploader.execute(() -> {
-            AudioRecord rec = openAudioRecord();
-            if (rec == null) {
-                lastDiagError = "开麦失败";
-                if (callback != null) callback.onResult("自测失败：AudioRecord 打开失败（可能被系统语音占用）");
+            logInputDevicesOnce(ctx, true);
+            OpenedCapture opened = openAudioRecord(ctx);
+            if (opened == null) {
+                lastDiagError = "开麦失败(" + lastTriedConfigs + "组)";
+                DiagLog.event("cabin_rec_selftest_failed tried=" + lastTriedConfigs);
+                if (callback != null) {
+                    callback.onResult("自测失败：已探测 " + lastTriedConfigs + " 组参数均无法打开麦克风（已记录输入设备能力到云端日志）");
+                }
                 return;
             }
+            AudioRecord rec = opened.record;
+            CaptureConfig cfg = opened.config;
+            PcmResampler resampler = new PcmResampler(cfg.sampleRate, cfg.channelCount, SAMPLE_RATE);
+            int rawFrameSamples = Math.max(FRAME_SAMPLES, cfg.sampleRate / 50) * cfg.channelCount;
+            short[] rawBuf = new short[rawFrameSamples];
+            short[] monoBuf = new short[resampler.maxOutputSamples(rawFrameSamples)];
             CabinNoiseEstimator testEst = new CabinNoiseEstimator(SAMPLE_RATE);
             AacSliceWriter writer = null;
             File testFile = null;
-            short[] buf = new short[FRAME_SAMPLES];
             int nonZero = 0, totalReads = 0;
             float maxPeakDb = -96f;
             String codecErr = "";
@@ -838,16 +1057,18 @@ public final class CabinAudioRecorder {
                 rec.startRecording();
                 long endMs = System.currentTimeMillis() + 5_000L;
                 while (System.currentTimeMillis() < endMs) {
-                    int n = rec.read(buf, 0, buf.length);
+                    int n = rec.read(rawBuf, 0, rawBuf.length);
                     if (n <= 0) {
                         sleepQuietly(20L);
                         continue;
                     }
+                    int monoCount = resampler.process(rawBuf, n, monoBuf);
+                    if (monoCount <= 0) continue;
                     totalReads++;
-                    boolean allZero = testEst.processFrame(buf, n, -96f);
+                    boolean allZero = testEst.processFrame(monoBuf, monoCount, -96f);
                     if (!allZero) nonZero++;
                     if (testEst.lastMicRmsDb() > maxPeakDb) maxPeakDb = testEst.lastMicRmsDb();
-                    if (writer != null) writer.writePcm(buf, n);
+                    if (writer != null) writer.writePcm(monoBuf, monoCount);
                 }
                 long aacBytes = 0;
                 if (writer != null) {

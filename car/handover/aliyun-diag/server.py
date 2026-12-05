@@ -10,7 +10,7 @@ from pathlib import Path
 ROOT = Path(os.environ.get("DIAG_ROOT", "/var/lib/tvbox-diag")).resolve()
 TOKEN = os.environ.get("DIAG_UPLOAD_TOKEN", "").strip()
 PREFIX = "/logs/tvboxos-car-2880/"
-MAX_BYTES = 1024 * 1024
+MAX_BYTES = int(os.environ.get("DIAG_MAX_BYTES", str(4 * 1024 * 1024)))
 PORT = int(os.environ.get("DIAG_PORT", "7081"))
 BIND = os.environ.get("DIAG_BIND", "127.0.0.1")
 
