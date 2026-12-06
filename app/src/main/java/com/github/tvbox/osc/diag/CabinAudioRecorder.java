@@ -1185,13 +1185,26 @@ public final class CabinAudioRecorder {
         private boolean muxerStarted;
         private long totalSamples;
 
-        private static MediaCodec createPreferredAacEncoder() throws Exception {
+        private static MediaCodec tryCreateConfigured(String name, MediaFormat format) {
+            MediaCodec candidate = null;
+            try {
+                candidate = MediaCodec.createByCodecName(name);
+                candidate.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
+                candidate.start();
+                return candidate;
+            } catch (Throwable ignored) {
+                if (candidate != null) {
+                    try { candidate.release(); } catch (Throwable ignoredRelease) {}
+                }
+                return null;
+            }
+        }
+
+        private static MediaCodec createPreferredAacEncoder(MediaFormat format) throws Exception {
             String[] preferred = {"c2.android.aac.encoder", "OMX.google.aac.encoder"};
             for (String name : preferred) {
-                try {
-                    return MediaCodec.createByCodecName(name);
-                } catch (Throwable ignored) {
-                }
+                MediaCodec codec = tryCreateConfigured(name, format);
+                if (codec != null) return codec;
             }
             try {
                 MediaCodecInfo[] infos = new MediaCodecList(MediaCodecList.REGULAR_CODECS).getCodecInfos();
@@ -1209,15 +1222,22 @@ public final class CabinAudioRecorder {
                             || ci.getName().startsWith("c2.android.")
                             || ci.getName().startsWith("OMX.google.");
                     if (sw) {
-                        try {
-                            return MediaCodec.createByCodecName(ci.getName());
-                        } catch (Throwable ignored) {
-                        }
+                        MediaCodec codec = tryCreateConfigured(ci.getName(), format);
+                        if (codec != null) return codec;
                     }
                 }
             } catch (Throwable ignored) {
             }
-            return MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_AAC);
+            MediaCodec fallback = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_AAC);
+            try {
+                fallback.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
+                fallback.start();
+                return fallback;
+            } catch (Throwable error) {
+                try { fallback.release(); } catch (Throwable ignored) {}
+                if (error instanceof Exception) throw (Exception) error;
+                throw new RuntimeException(error);
+            }
         }
 
         AacSliceWriter(File outputFile, int sampleRate, int bitRate) throws Exception {
@@ -1227,10 +1247,8 @@ public final class CabinAudioRecorder {
             format.setInteger(MediaFormat.KEY_AAC_PROFILE, MediaCodecInfo.CodecProfileLevel.AACObjectLC);
             format.setInteger(MediaFormat.KEY_BIT_RATE, bitRate);
             format.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 8192);
-            codec = createPreferredAacEncoder();
+            codec = createPreferredAacEncoder(format);
             codecName = codec.getName();
-            codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
-            codec.start();
             muxer = new MediaMuxer(outputFile.getAbsolutePath(), MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4);
         }
 

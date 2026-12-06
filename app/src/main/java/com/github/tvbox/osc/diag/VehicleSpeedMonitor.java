@@ -257,27 +257,32 @@ public final class VehicleSpeedMonitor {
                 continue;
             }
             boolean anyChanged = false;
+            boolean anyPolled = false;
+            boolean allValid = true;
             boolean allZeroTs = true;
             String rawInfo = "-";
             String dispInfo = "-";
             if (wantRaw) {
+                anyPolled = true;
                 PollResult r = pollFloatProperty(pm, PROP_PERF_VEHICLE_SPEED, rArea, true);
                 anyChanged |= r.changed;
-                if (r.timestampNs > 0) allZeroTs = false;
+                allValid &= r.valid;
+                allZeroTs &= r.valid && r.timestampNs == 0L;
                 rawInfo = r.desc;
             }
             if (wantDisp) {
+                anyPolled = true;
                 PollResult d = pollFloatProperty(pm, PROP_PERF_VEHICLE_SPEED_DISPLAY, dArea, false);
                 anyChanged |= d.changed;
-                if (d.timestampNs > 0) allZeroTs = false;
+                allValid &= d.valid;
+                allZeroTs &= d.valid && d.timestampNs == 0L;
                 dispInfo = d.desc;
             }
             if (anyChanged) {
                 staticZeroTsStreak = 0;
-            } else if (lastCallbackMs == 0L && allZeroTs) {
+            } else if (anyPolled && allValid && allZeroTs && lastCallbackMs == 0L) {
                 staticZeroTsStreak++;
-                // Confirmed uninitialized VHAL stub (ts=0 across 3 polls, zero callbacks):
-                // stop polling cleanly instead of spinning every 2 s.
+                // Confirmed uninitialized VHAL stub (valid values, ts=0 across 3 polls, zero callbacks).
                 if (staticZeroTsStreak >= 3) {
                     state = State.STATIC_STUB;
                     lastDetail = "VHAL ts=0 static stub";
@@ -296,12 +301,12 @@ public final class VehicleSpeedMonitor {
         try {
             Method getProp = pm.getClass().getMethod("getProperty", Class.class, int.class, int.class);
             Object cpv = getProp.invoke(pm, Float.class, propId, areaId);
-            if (cpv == null) return new PollResult(false, 0L, "null");
+            if (cpv == null) return new PollResult(false, false, 0L, "null");
             int status = ((Number) cpv.getClass().getMethod("getStatus").invoke(cpv)).intValue();
             long ts = extractTimestampNs(cpv);
             Object valObj = cpv.getClass().getMethod("getValue").invoke(cpv);
             if (status != STATUS_AVAILABLE || !(valObj instanceof Number)) {
-                return new PollResult(false, ts, "status=" + status);
+                return new PollResult(false, false, ts, "status=" + status);
             }
             float val = ((Number) valObj).floatValue();
             float prevVal = isRaw ? rawSpeed : displaySpeed;
@@ -312,20 +317,22 @@ public final class VehicleSpeedMonitor {
             if (changed) {
                 handlePropertyValue(cpv, false);
             }
-            return new PollResult(changed, ts, String.format(Locale.US, "%.2f@%d", val, ts));
+            return new PollResult(changed, true, ts, String.format(Locale.US, "%.2f@%d", val, ts));
         } catch (Throwable error) {
             Throwable cause = error.getCause() != null ? error.getCause() : error;
-            return new PollResult(false, -1L, "err:" + cause.getClass().getSimpleName());
+            return new PollResult(false, false, -1L, "err:" + cause.getClass().getSimpleName());
         }
     }
 
     private static final class PollResult {
         final boolean changed;
+        final boolean valid;
         final long timestampNs;
         final String desc;
 
-        PollResult(boolean changed, long timestampNs, String desc) {
+        PollResult(boolean changed, boolean valid, long timestampNs, String desc) {
             this.changed = changed;
+            this.valid = valid;
             this.timestampNs = timestampNs;
             this.desc = desc;
         }
