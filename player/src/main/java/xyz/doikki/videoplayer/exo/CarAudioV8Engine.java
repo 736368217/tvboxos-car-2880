@@ -35,25 +35,26 @@ import java.util.Arrays;
 final class CarAudioV8Engine {
 
     private static final float CEILING = CarAudioDynamicsEngine.SAMPLE_PEAK_CEILING;
-    private static final float TARGET_DB = -18.0f;
-    private static final float MAX_PROG_BOOST_DB = 17.5f;
+    private static final float TARGET_DB = -19.0f;
+    private static final float MAX_PROG_BOOST_DB = 13.5f;
     private static final float MAX_PROG_CUT_DB = 6.0f;
     private static final float GATE_DB = -48.0f;
-    private static final float SPEECH_GATE_DB = -42.0f;
+    private static final float SPEECH_GATE_DB = -38.0f;
     private static final float VOCAL_RATIO_MIN = 0.35f;
     private static final float CENTER_RATIO_MIN = 0.55f;
     private static final float PROG_BOOTSTRAP_MS = 3000f;
     private static final float PROG_FAST_MS = 1200f;
     private static final float PROG_ATTACK_MS = 18000f;
-    private static final float PROG_RELEASE_MS = 5000f;
+    private static final float PROG_RELEASE_MS = 8000f;
     private static final float MUSIC_FALLBACK_MS = 15000f;
     private static final float MUSIC_FALLBACK_TC_MS = 12000f;
-    private static final float GATE_HOLD_MS = 1200f;
-    private static final float GATE_RELEASE_MS = 500f;
+    private static final float GATE_HOLD_MS = 2500f;
+    private static final float GATE_RELEASE_MS = 1500f;
+    private static final float GATE_REOPEN_SMOOTH_MS = 180f;
     private static final float MID_DEADBAND_DB = 2.0f;
     private static final float ANTI_SIGH_BELOW_TARGET_DB = 12.0f;
     private static final float ANTI_SIGH_TAPER_SPAN_DB = 6.0f;
-    private static final float MAX_MID_SIDE_LIFT_DB = 1.8f;
+    private static final float MAX_MID_SIDE_LIFT_DB = 1.4f;
     private static final int LOOKAHEAD_MS = 15;
     private static final float LIM_ATTACK_SEC = 0.005f;
     private static final float LIM_RELEASE_SEC = 0.080f;
@@ -347,8 +348,10 @@ final class CarAudioV8Engine {
                     programDb = follow(programDb, kDb, ms, MUSIC_FALLBACK_TC_MS);
                 }
             }
-            progMakeupDb = clamp(TARGET_DB - programDb, -MAX_PROG_CUT_DB, MAX_PROG_BOOST_DB);
-            lastProgMakeupDb = progMakeupDb;
+            float targetMakeupDb = clamp(TARGET_DB - programDb, -MAX_PROG_CUT_DB, MAX_PROG_BOOST_DB);
+            // Smooth gate re-entry so whispered dialogue after a pause never snaps gain in 10 ms.
+            lastProgMakeupDb = follow(lastProgMakeupDb, targetMakeupDb, ms, GATE_REOPEN_SMOOTH_MS);
+            progMakeupDb = lastProgMakeupDb;
         } else if (gateOpen && gateHoldRemainingMs > 0f) {
             gateHoldRemainingMs = Math.max(0f, gateHoldRemainingMs - ms);
             progMakeupDb = lastProgMakeupDb;
@@ -379,10 +382,10 @@ final class CarAudioV8Engine {
             float sighKnee = midTarget - ANTI_SIGH_BELOW_TARGET_DB;
             if (envMidDb < sighKnee) {
                 float taper = Math.max(0f, 1f - (sighKnee - envMidDb) / ANTI_SIGH_TAPER_SPAN_DB);
-                float maxKneeBoost = Math.min(3.5f, (ANTI_SIGH_BELOW_TARGET_DB - MID_DEADBAND_DB) * 0.34f);
+                float maxKneeBoost = Math.min(2.5f, (ANTI_SIGH_BELOW_TARGET_DB - MID_DEADBAND_DB) * 0.28f);
                 midLocalDb = maxKneeBoost * taper;
             } else {
-                midLocalDb = Math.min(3.5f, (midTarget - MID_DEADBAND_DB - envMidDb) * 0.34f);
+                midLocalDb = Math.min(2.5f, (midTarget - MID_DEADBAND_DB - envMidDb) * 0.28f);
             }
         } else if (envMidDb > midTarget + MID_DEADBAND_DB) {
             midLocalDb = -Math.min(3.5f, (envMidDb - (midTarget + MID_DEADBAND_DB)) * 0.35f);
@@ -393,9 +396,9 @@ final class CarAudioV8Engine {
         envHighDb = follow(envHighDb, hNorm, ms, hNorm > envHighDb ? 60f : 350f);
         float highLocalDb = -Math.min(4.0f, Math.max(0f, envHighDb - (-18.5f)) * 0.35f);
 
-        float endGainLow = userGain * dbToLinear(clamp(progMakeupDb + lowLocalDb, -12f, 16f));
-        float endGainMid = userGain * dbToLinear(clamp(progMakeupDb + midLocalDb, -10f, 19f));
-        float endGainHigh = userGain * dbToLinear(clamp(progMakeupDb + highLocalDb, -10f, 17f));
+        float endGainLow = userGain * dbToLinear(clamp(progMakeupDb + lowLocalDb, -12f, 12.5f));
+        float endGainMid = userGain * dbToLinear(clamp(progMakeupDb + midLocalDb, -10f, 14.5f));
+        float endGainHigh = userGain * dbToLinear(clamp(progMakeupDb + highLocalDb, -10f, 13.0f));
         float endMidLift = channels == 2 ? dbToLinear(MAX_MID_SIDE_LIFT_DB * speechProb) : 1f;
 
         // 4. Recombine 3 bands + Mid/Side center-vocal lift + 15 ms Lookahead Peak Limiter
