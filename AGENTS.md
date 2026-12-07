@@ -22,4 +22,4 @@
 
 ## 当前状态
 
-2026-12-05：当前已发布 **3.1.0-car.7-r107 / versionCode 79**，PR #12 已合入 `main`（合并提交 `fbc3f36b`，head `f6a5afb`），R2 和 GitHub 资产均已整包回读验签，设备安装 SHA 一致。舱内录音自适应开麦与重采样、车速 10 Hz + 兜底轮询判别、阿里云接收端 4 MiB 上限的实现与验收边界见 `car/handover/R107-AUDIO-PROBE-SPEED-POLL-RELEASE.md`。
+2026-12-06：当前已发布 **3.1.0-car.7-r108 / versionCode 80**，PR #13 已合入 `main`（合并提交 `a1e77b12`），合入后补修提交 `935ec1c6`，版本提交 `3d3a948f`。R108 最终包 SHA 为 `69c2d88b…`；录音软 AAC 候选回退、车速静态占位收口、V8 防过推泵浦的实现与验收边界见 `car/handover/R108-SOFT-AAC-SPEED-STUB-V8-RELEASE.md`。
