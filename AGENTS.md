@@ -22,4 +22,4 @@
 
 ## 当前状态
 
-2026-12-06：当前已发布 **3.1.0-car.7-r108 / versionCode 80**，PR #13 已合入 `main`（合并提交 `a1e77b12`），合入后补修提交 `935ec1c6`，版本提交 `3d3a948f`。R108 最终包 SHA 为 `69c2d88b…`；录音软 AAC 候选回退、车速静态占位收口、V8 防过推泵浦的实现与验收边界见 `car/handover/R108-SOFT-AAC-SPEED-STUB-V8-RELEASE.md`。
+2026-12-07：当前已发布 **3.1.0-car.7-r109 / versionCode 81**（代码提交 `b9903b44`，最终包 SHA `b27821b3…`）。本轮基于 12-07 B01 实车 r108 日志修复录音按日索引 404 队头阻塞与车速初始粘性 `ts=0` 回调阻止 `STATIC_STUB` 收口两个问题，并接入 Phase 2 舱内 50–250 Hz 底噪自适应智能人声（V8）。实现与验收边界见 `car/handover/R109-AUDIO-INDEX-SPEED-STUB-V8-PHASE2-RELEASE.md`。
