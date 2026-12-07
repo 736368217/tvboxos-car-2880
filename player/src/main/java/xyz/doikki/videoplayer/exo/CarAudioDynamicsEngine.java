@@ -118,8 +118,17 @@ public final class CarAudioDynamicsEngine {
         if (v8Engine != null) v8Engine.reset();
     }
 
+    float v8NoiseAdapt() {
+        return v8Engine.currentNoiseAdapt();
+    }
+
     /** Renderer-thread only. Process up to 10 ms, using one gain for every channel of a frame. */
     float process(float[] pcm, int frames, int channels, int rate, Mode mode, float userGain) {
+        return process(pcm, frames, channels, rate, mode, userGain, Float.NaN);
+    }
+
+    /** Renderer-thread only. Optional 50–250 Hz cabin noise floor (dBFS, or {@code NaN} when unavailable). */
+    float process(float[] pcm, int frames, int channels, int rate, Mode mode, float userGain, float cabinNoiseFloorDb) {
         if (frames <= 0 || channels <= 0) return lastGain;
         int count = frames * channels;
         if (userGain <= 0.0001f) {
@@ -130,7 +139,7 @@ public final class CarAudioDynamicsEngine {
         }
 
         if (mode == Mode.CAR_DIALOGUE_V8) {
-            lastGain = v8Engine.process(pcm, frames, channels, rate, userGain);
+            lastGain = v8Engine.process(pcm, frames, channels, rate, userGain, cabinNoiseFloorDb);
             limiterGain = 1f;
             return lastGain;
         }

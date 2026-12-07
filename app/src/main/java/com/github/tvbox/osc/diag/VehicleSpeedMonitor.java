@@ -391,6 +391,15 @@ public final class VehicleSpeedMonitor {
         }
     }
 
+    /**
+     * 判断一条车速样本是否代表真实实时信号（而非 VHAL 注册/初始化阶段吐出的 {@code ts=0} 静态占位值）。
+     * 满足以下任一条件即视为实时更新：时间戳 {@code > 0}，或数值相对上一次已记录值发生 {@code >= 0.05} 的实际变化。
+     */
+    public static boolean isLiveSpeedUpdate(long timestampNs, float previousValue, float newValue) {
+        if (timestampNs > 0L) return true;
+        return !Float.isNaN(previousValue) && Math.abs(newValue - previousValue) >= 0.05f;
+    }
+
     private void handlePropertyValue(Object cpv, boolean fromCallback) {
         try {
             int propStatus = ((Number) cpv.getClass().getMethod("getStatus").invoke(cpv)).intValue();
@@ -399,20 +408,27 @@ public final class VehicleSpeedMonitor {
             Object val = cpv.getClass().getMethod("getValue").invoke(cpv);
             long tsNs = extractTimestampNs(cpv);
             long now = System.currentTimeMillis();
-            if (fromCallback) lastCallbackMs = now;
             if (propId == PROP_PERF_VEHICLE_SPEED && val instanceof Number) {
-                rawSpeed = ((Number) val).floatValue();
-                if (tsNs > 0) lastRawTimestampNs = tsNs;
+                float newVal = ((Number) val).floatValue();
+                boolean liveUpdate = isLiveSpeedUpdate(tsNs, rawSpeed, newVal);
+                if (state == State.STATIC_STUB && !liveUpdate) return;
+                if (fromCallback && liveUpdate) lastCallbackMs = now;
+                rawSpeed = newVal;
+                if (tsNs > 0L) lastRawTimestampNs = tsNs;
                 rawUpdates++;
                 lastSampleMs = now;
-                state = State.ACTIVE;
+                if (liveUpdate) state = State.ACTIVE;
                 maybeLogSample(now, fromCallback ? "cb" : "poll");
             } else if (propId == PROP_PERF_VEHICLE_SPEED_DISPLAY && val instanceof Number) {
-                displaySpeed = ((Number) val).floatValue();
-                if (tsNs > 0) lastDispTimestampNs = tsNs;
+                float newVal = ((Number) val).floatValue();
+                boolean liveUpdate = isLiveSpeedUpdate(tsNs, displaySpeed, newVal);
+                if (state == State.STATIC_STUB && !liveUpdate) return;
+                if (fromCallback && liveUpdate) lastCallbackMs = now;
+                displaySpeed = newVal;
+                if (tsNs > 0L) lastDispTimestampNs = tsNs;
                 dispUpdates++;
                 lastSampleMs = now;
-                state = State.ACTIVE;
+                if (liveUpdate) state = State.ACTIVE;
                 maybeLogSample(now, fromCallback ? "cb" : "poll");
             } else if (propId == PROP_CURRENT_GEAR && val instanceof Number) {
                 currentGear = ((Number) val).intValue();

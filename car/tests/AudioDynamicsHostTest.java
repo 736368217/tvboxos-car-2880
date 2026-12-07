@@ -301,6 +301,66 @@ public final class AudioDynamicsHostTest {
                 outQ, outH, spread, afterBass);
     }
 
+    /** Phase 2 cabin-noise-adaptive V8 check (r109): parked=0, slow highway lift, smooth quiet decay, ceiling held. */
+    private static void verifyV8NoiseAdaptation() throws Exception {
+        float ceiling = CarAudioDynamicsEngine.SAMPLE_PEAK_CEILING * 32768f;
+        short[] vocal = toneFreq(48000, 2, 100, .0631, 1000.0); // -27 dBFS centered stereo vocal
+        try {
+            AudioGainProcessor.clearCabinNoiseFloor();
+            AudioGainProcessor p = AudioGainProcessor.create();
+            p.setMode(Mode.CAR_DIALOGUE_V8);
+            p.configure(new AudioFormat(48000, 2, C.ENCODING_PCM_16BIT));
+            p.flush();
+
+            // 1. No cabin noise / parked (-68 dBFS <= -66 dBFS threshold) keeps adapt strictly at 0.
+            double baseDb = db(settle(p, vocal, 60), 0);
+            check(p.v8NoiseAdapt() == 0f, "V8 adapt is 0 when cabin noise is absent: " + p.v8NoiseAdapt());
+
+            AudioGainProcessor.updateCabinNoiseFloorDb(-68.0f);
+            double parkedDb = db(settle(p, vocal, 30), 0);
+            check(p.v8NoiseAdapt() == 0f, "V8 adapt stays 0 at parked -68 dBFS: " + p.v8NoiseAdapt());
+            check(Math.abs(parkedDb - baseDb) <= 0.15,
+                    "parked noise does not shift V8 baseline: base=" + baseDb + " parked=" + parkedDb);
+
+            // 2. Highway road noise (-54 dBFS) rises slowly (12 s TC) without abrupt jump.
+            AudioGainProcessor.updateCabinNoiseFloorDb(-54.0f);
+            settle(p, vocal, 9); // ~1.0 s
+            float earlyAdapt = p.v8NoiseAdapt();
+            check(earlyAdapt > 0.03f && earlyAdapt < 0.16f,
+                    "V8 noise adapt rises smoothly (12 s TC) after 1 s: " + earlyAdapt);
+
+            double highwayDb = db(settle(p, vocal, 450), 0); // +45 s -> settled near 1.0
+            float highAdapt = p.v8NoiseAdapt();
+            double liftDb = highwayDb - parkedDb;
+            check(highAdapt > 0.95f, "V8 noise adapt converges near 1.0 at -54 dBFS: " + highAdapt);
+            check(liftDb >= 1.3 && liftDb <= 2.6,
+                    "highway road noise lifts centered vocal gently (+1.3..+2.6 dB): lift=" + liftDb);
+
+            // Ceiling still strictly enforced at 500% gain under full highway adaptation.
+            p.setGain(5f);
+            short[] spike = toneFreq(48000, 2, 100, .97, 1000.0);
+            spike[0] = Short.MIN_VALUE;
+            short[] lim1 = run(p, spike);
+            short[] lim2 = run(p, spike);
+            check(peak(lim1) <= ceiling + 1 && peak(lim2) <= ceiling + 1,
+                    "V8 ceiling holds under highway noise adapt: " + peak(lim1) + "/" + peak(lim2));
+            p.setGain(1f);
+
+            // 3. Clearing/quiet cabin noise smoothly decays adapt back toward 0 (15 s TC).
+            AudioGainProcessor.clearCabinNoiseFloor();
+            double decayedDb = db(settle(p, vocal, 550), 0); // 55 s -> near 0
+            check(p.v8NoiseAdapt() < 0.05f, "V8 noise adapt decays back to ~0 when quiet: " + p.v8NoiseAdapt());
+            check(Math.abs(decayedDb - parkedDb) <= 0.45,
+                    "V8 returns to baseline after noise clears: parked=" + parkedDb + " decayed=" + decayedDb);
+
+            System.out.printf(Locale.ROOT,
+                    "V8 noise-adapt: parked=%.2f dBFS, highway=%.2f dBFS (+%.2f dB, adapt=%.2f), decayed=%.2f dBFS (adapt=%.2f)%n",
+                    parkedDb, highwayDb, liftDb, highAdapt, decayedDb, p.v8NoiseAdapt());
+        } finally {
+            AudioGainProcessor.clearCabinNoiseFloor();
+        }
+    }
+
     public static void main(String[] args) throws Exception {
         exercise(Mode.CAR_BALANCED, 48000, 2, -19.2f, -17.3f, 5.0f, 8.2f);
         exercise(Mode.CAR_BALANCED, 44100, 1, -19.2f, -17.3f, 5.0f, 8.2f);
@@ -311,6 +371,7 @@ public final class AudioDynamicsHostTest {
         verifyCrossSourceConsistency(Mode.CAR_HIGHWAY);
         verifySidechainHpf();
         verifyV8Engine();
+        verifyV8NoiseAdaptation();
         check(Mode.fromPreference(null, false) == Mode.OFF && Mode.fromPreference(null, true) == Mode.CAR_BALANCED,
                 "legacy off/on migration");
         check(Mode.fromPreference(2, false) == Mode.CAR_HIGHWAY && Mode.fromPreference(0, true) == Mode.OFF,

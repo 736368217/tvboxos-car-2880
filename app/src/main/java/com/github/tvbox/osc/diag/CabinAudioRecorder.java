@@ -331,6 +331,7 @@ public final class CabinAudioRecorder {
     private void stopCaptureLocked() {
         captureGeneration++;
         stopRequested = true;
+        AudioGainProcessor.clearCabinNoiseFloor();
         if (captureThread != null) {
             setState(State.STOPPING);
             captureThread.interrupt();
@@ -701,9 +702,15 @@ public final class CabinAudioRecorder {
                     float playDb = AudioGainProcessor.latestOutputRmsDb();
                     noiseEstimator.processFrame(monoBuf, monoCount, playDb);
                     float curFloor = noiseEstimator.noiseFloorDb();
-                    if (!Float.isNaN(curFloor)) lastKnownNoiseFloorDb = curFloor;
+                    if (!Float.isNaN(curFloor)) {
+                        lastKnownNoiseFloorDb = curFloor;
+                        if (noiseEstimator.consecutiveZeroFrames() < 100) {
+                            AudioGainProcessor.updateCabinNoiseFloorDb(curFloor);
+                        }
+                    }
                     if (noiseEstimator.consecutiveZeroFrames() == 100) {
                         silencedEvents.incrementAndGet();
+                        AudioGainProcessor.clearCabinNoiseFloor();
                         setState(State.SILENCED);
                         DiagLog.event("cabin_rec_silenced_zeros");
                     } else if (state == State.SILENCED && noiseEstimator.consecutiveZeroFrames() == 0) {
@@ -1328,7 +1335,10 @@ public final class CabinAudioRecorder {
         private void releaseQuietly() {
             try { codec.stop(); } catch (Throwable ignored) {}
             try { codec.release(); } catch (Throwable ignored) {}
-            try { if (muxerStarted) muxer.stop(); } catch (Throwable ignored) {}
+            if (muxerStarted) {
+                muxerStarted = false;
+                try { muxer.stop(); } catch (Throwable ignored) {}
+            }
             try { muxer.release(); } catch (Throwable ignored) {}
         }
     }

@@ -13,6 +13,7 @@ public final class AudioGainProcessor extends BaseAudioProcessor {
     public interface GainProvider { float getGain(); }
 
     private static final long REPORT_INTERVAL_NS = 1_000_000_000L;
+    private static final long CABIN_NOISE_STALE_MS = 45_000L;
     private static final float PCM16_SCALE = 32768f;
     private final GainProvider gainProvider;
     private final CarAudioDynamicsEngine dynamics = new CarAudioDynamicsEngine();
@@ -21,10 +22,32 @@ public final class AudioGainProcessor extends BaseAudioProcessor {
     private volatile float lastAppliedGain = 1f;
     private static volatile float latestOutputRmsDb = -96f;
     private static volatile long latestOutputTimeMs;
+    private static volatile float latestCabinNoiseFloorDb = Float.NaN;
+    private static volatile long latestCabinNoiseTimeMs;
 
     /** Latest PCM playback RMS in dBFS (returns -96 dBFS if playback has been idle > 300 ms). */
     public static float latestOutputRmsDb() {
         return System.currentTimeMillis() - latestOutputTimeMs > 300L ? -96f : latestOutputRmsDb;
+    }
+
+    /** Publishes the latest zero-feedback 50–250 Hz cabin road-noise floor (dBFS) for V8 adaptation. */
+    public static void updateCabinNoiseFloorDb(float floorDb) {
+        if (Float.isNaN(floorDb) || Float.isInfinite(floorDb)) return;
+        latestCabinNoiseFloorDb = floorDb;
+        latestCabinNoiseTimeMs = System.currentTimeMillis();
+    }
+
+    /** Clears cabin road-noise adaptation input (e.g. when cabin mic stops or is silenced). */
+    public static void clearCabinNoiseFloor() {
+        latestCabinNoiseFloorDb = Float.NaN;
+        latestCabinNoiseTimeMs = 0L;
+    }
+
+    /** Returns the recent 50–250 Hz cabin noise floor in dBFS, or {@code NaN} if unavailable/stale. */
+    public static float latestCabinNoiseFloorDb() {
+        long ts = latestCabinNoiseTimeMs;
+        if (ts <= 0L || System.currentTimeMillis() - ts > CABIN_NOISE_STALE_MS) return Float.NaN;
+        return latestCabinNoiseFloorDb;
     }
     private long lastReportNs;
     private float[] scratch = new float[0];
@@ -52,6 +75,7 @@ public final class AudioGainProcessor extends BaseAudioProcessor {
     public synchronized void beginSource() { requested = new Signal(requested.mode); }
     public long queueCount() { return queueCalls; }
     public float appliedGain() { return lastAppliedGain; }
+    public float v8NoiseAdapt() { return dynamics.v8NoiseAdapt(); }
 
     @Override protected AudioFormat onConfigure(AudioFormat input) throws UnhandledAudioFormatException {
         if ((input.encoding != C.ENCODING_PCM_16BIT && input.encoding != C.ENCODING_PCM_FLOAT)
@@ -116,6 +140,7 @@ public final class AudioGainProcessor extends BaseAudioProcessor {
         float inputPeak = 0f, outputPeak = 0f;
         double inputPower = 0d, outputPower = 0d;
         float appliedGain = userGain;
+        float cabinNoiseFloorDb = mode == Mode.CAR_DIALOGUE_V8 ? latestCabinNoiseFloorDb() : Float.NaN;
         while (remaining > 0) {
             int count = Math.min(remaining, Math.max(1, rate / 100));
             int samples = count * channels;
@@ -127,7 +152,7 @@ public final class AudioGainProcessor extends BaseAudioProcessor {
                     inputPower += (double) scratch[i] * scratch[i];
                 }
             }
-            appliedGain = dynamics.process(scratch, count, channels, rate, mode, userGain);
+            appliedGain = dynamics.process(scratch, count, channels, rate, mode, userGain, cabinNoiseFloorDb);
             for (int i = 0; i < samples; i++) {
                 float value = scratch[i];
                 if (floats) {
@@ -165,10 +190,19 @@ public final class AudioGainProcessor extends BaseAudioProcessor {
             latestOutputRmsDb = (float) (10d * Math.log10(Math.max(1e-10, blockPower)));
             latestOutputTimeMs = System.currentTimeMillis();
         }
-        if (report) log("queue n=" + queueCalls + " mode=" + mode + " user=" + userGain
-                + " gain=" + appliedGain + " frames=" + frames + " channels=" + channels
-                + " inPeak=" + inputPeak + " outPeak=" + outputPeak
-                + " rmsRatio=" + (inputPower > 0d ? Math.sqrt(outputPower / inputPower) : 0d));
+        if (report) {
+            String extra = "";
+            if (mode == Mode.CAR_DIALOGUE_V8) {
+                extra = " adapt=" + String.format(java.util.Locale.US, "%.2f", dynamics.v8NoiseAdapt())
+                        + (Float.isNaN(cabinNoiseFloorDb) ? ""
+                        : " floor=" + String.format(java.util.Locale.US, "%.1f", cabinNoiseFloorDb));
+            }
+            log("queue n=" + queueCalls + " mode=" + mode + " user=" + userGain
+                    + " gain=" + appliedGain + " frames=" + frames + " channels=" + channels
+                    + " inPeak=" + inputPeak + " outPeak=" + outputPeak
+                    + " rmsRatio=" + (inputPower > 0d ? Math.sqrt(outputPower / inputPower) : 0d)
+                    + extra);
+        }
     }
 
     private static float clampGain(float value) {

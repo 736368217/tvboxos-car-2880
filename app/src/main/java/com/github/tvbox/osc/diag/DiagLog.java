@@ -239,27 +239,31 @@ public final class DiagLog {
         return putPublicObject(objectKey, data, contentType);
     }
 
-    /** 读公开对象：先当前通道，404 或异常再换另一条通道，避免主备分叉时读不到索引。 */
+    /**
+     * 读当前生效通道的公开对象（与 {@link #mergeDateIndex} 语义一致）：
+     * 200 返回正文，404 返回空串 {@code ""}（供调用方新建当日索引），网络/服务端异常返回 {@code null}。
+     */
     static String getDiagObjectText(String objectKey) {
-        for (String base : preferredBases()) {
-            for (int attempt = 0; attempt < 2; attempt++) {
-                Request request = new Request.Builder()
-                        .url(base + objectKey + "?ts=" + System.currentTimeMillis())
-                        .get()
-                        .header("Cache-Control", "no-cache")
-                        .build();
-                try (Response response = executeWithFallback(request)) {
-                    int code = response.code();
-                    if (code == 200 && response.body() != null) {
-                        activeBase = base;
-                        return response.body().string();
-                    }
-                    if (code == 404) break;  // 该通道没有此对象：换通道再试
-                } catch (Throwable error) {
-                    Log.w(TAG, "get diag object exception=" + error.getClass().getSimpleName() + " base=" + base);
+        String base = activeBase;
+        for (int attempt = 0; attempt < 2; attempt++) {
+            Request request = new Request.Builder()
+                    .url(base + objectKey + "?ts=" + System.currentTimeMillis())
+                    .get()
+                    .header("Cache-Control", "no-cache")
+                    .build();
+            try (Response response = executeWithFallback(request)) {
+                int code = response.code();
+                if (code == 200 && response.body() != null) {
+                    return response.body().string();
                 }
-                if (attempt == 0) sleep(1500L);
+                if (code == 404) {
+                    return "";
+                }
+                Log.w(TAG, "get diag object http=" + code + " key=" + objectKey + " base=" + base);
+            } catch (Throwable error) {
+                Log.w(TAG, "get diag object exception=" + error.getClass().getSimpleName() + " base=" + base);
             }
+            if (attempt == 0) sleep(1500L);
         }
         return null;
     }
