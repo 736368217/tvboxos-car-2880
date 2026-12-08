@@ -72,45 +72,47 @@ public final class CarEnhance {
         return audioEnhancement;
     }
 
-    /** A/B changes the processing path, never the saved gain or the two presets. */
+    /** Single-tap Smart Audio toggle (ON = V8 智能音效, OFF = 原始声音直通). */
+    public static void toggleAudioEnhancement() {
+        toggleAudioEnhancement(activeVideo.get());
+    }
+
+    /** A/B changes the processing path, never the saved gain. */
     public static void toggleAudioEnhancement(MyVideoView view) {
-        audioEnhancement = !audioEnhancementEnabled();
-        applyAudio(view, true);
-        Hawk.put(HawkConfig.AUDIO_ENHANCEMENT, audioEnhancement);
+        Mode next = audioEnhancementEnabled() ? Mode.ORIGINAL : Mode.CAR_DIALOGUE_V8;
+        setAudioProcessingMode(next, view);
     }
 
     public static Mode audioDrcMode() {
-        if (drcPreset == null) drcPreset = Mode.fromPreference(Hawk.get(HawkConfig.AUDIO_DRC_MODE, null),
-                Hawk.get(HawkConfig.SOURCE_LEVEL_MATCH, true));
-        return drcPreset;
+        return audioEnhancementEnabled() ? Mode.CAR_DIALOGUE_V8 : Mode.OFF;
     }
 
     public static void cycleAudioDrcMode() {
-        drcPreset = audioDrcMode().nextPreset();
-        Hawk.put(HawkConfig.AUDIO_DRC_MODE, drcPreset.id);
-        applyAudio(activeVideo.get());
+        toggleAudioEnhancement();
     }
 
+    /** r110+: retire legacy CAR_BALANCED / CAR_HIGHWAY from user selection; ON always uses V8 智能音效. */
     public static Mode audioProcessingMode() {
-        if (!audioEnhancementEnabled()) return Mode.ORIGINAL;
-        Mode mode = audioDrcMode();
-        return mode == Mode.OFF ? Mode.ORIGINAL : mode;
+        return audioEnhancementEnabled() ? Mode.CAR_DIALOGUE_V8 : Mode.ORIGINAL;
     }
-    /** Persist the user-facing three-mode choice and immediately update the active EXO sink. */
+
+    /** Persist the binary Smart Audio choice (ON = CAR_DIALOGUE_V8, OFF = ORIGINAL) and update active EXO sink. */
     public static void setAudioProcessingMode(Mode mode) {
-        Mode selected = (mode == Mode.CAR_BALANCED || mode == Mode.CAR_HIGHWAY || mode == Mode.CAR_DIALOGUE_V8) ? mode : Mode.ORIGINAL;
-        if (selected == Mode.ORIGINAL) {
-            audioEnhancement = false;
-            Hawk.put(HawkConfig.AUDIO_ENHANCEMENT, false);
-        } else {
-            audioEnhancement = true;
-            drcPreset = selected;
-            Hawk.put(HawkConfig.AUDIO_ENHANCEMENT, true);
-            Hawk.put(HawkConfig.AUDIO_DRC_MODE, selected.id);
+        setAudioProcessingMode(mode, activeVideo.get());
+    }
+
+    private static void setAudioProcessingMode(Mode mode, MyVideoView view) {
+        boolean enable = mode != null && mode != Mode.ORIGINAL && mode != Mode.OFF;
+        Mode selected = enable ? Mode.CAR_DIALOGUE_V8 : Mode.ORIGINAL;
+        audioEnhancement = enable;
+        drcPreset = enable ? Mode.CAR_DIALOGUE_V8 : Mode.OFF;
+        Hawk.put(HawkConfig.AUDIO_ENHANCEMENT, enable);
+        if (enable) {
+            Hawk.put(HawkConfig.AUDIO_DRC_MODE, Mode.CAR_DIALOGUE_V8.id);
         }
         com.github.tvbox.osc.diag.DiagLog.event("audio_mode_set mode=" + selected.name()
                 + " label=" + selected.label + " gain=" + Math.round(appGain() * 100) + "%");
-        applyAudio(activeVideo.get(), true);
+        applyAudio(view != null ? view : activeVideo.get(), true);
     }
 
     public static void applyAudio(MyVideoView view) {

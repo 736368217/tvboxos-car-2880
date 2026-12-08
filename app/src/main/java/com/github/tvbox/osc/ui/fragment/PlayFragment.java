@@ -1492,9 +1492,11 @@ public class PlayFragment extends BaseLazyFragment {
         // 用户听到的就是「切屏了还在播」。暂停后保留进度，回来时接着放。
         if (mVideoView != null && !exitingPreview) {
             pausedByLifecycle = mVideoView.isPlaying();
+            mVideoView.markPendingAudioTrackRefresh();
             mVideoView.pause();
             com.github.tvbox.osc.diag.DiagLog.event("playback_lifecycle_pause audio_only="
-                    + hasAudioOnlyPlayback() + " was_playing=" + pausedByLifecycle);
+                    + hasAudioOnlyPlayback() + " was_playing=" + pausedByLifecycle
+                    + " " + mVideoView.currentStreamVolumeSummary());
             com.github.tvbox.osc.diag.DiagLog.flushSoon("playback_pause");
         }
     }
@@ -1511,9 +1513,12 @@ public class PlayFragment extends BaseLazyFragment {
         // 而 pause 之后立刻 resume 还会让播放器重新走一次起播（表现为「延迟一下再突然出声」）。
         if (pausedByLifecycle) {
             pausedByLifecycle = false;
+            mVideoView.markPendingAudioTrackRefresh();
             mVideoView.resume();
             com.github.tvbox.osc.diag.DiagLog.event("playback_lifecycle_resume position="
-                    + mVideoView.getCurrentPosition());
+                    + mVideoView.getCurrentPosition() + " " + mVideoView.currentStreamVolumeSummary());
+        } else if (mVideoView.isPlaying()) {
+            com.github.tvbox.osc.car.CarEnhance.applyAudio(mVideoView, true);
         }
         if (mVideoView.isPlaying()) {
             String title = mVodInfo != null ? mVodInfo.name : "";
@@ -1546,10 +1551,11 @@ public class PlayFragment extends BaseLazyFragment {
      */
     public void onWindowFocusLost() {
         if (mVideoView == null || com.github.tvbox.osc.ui.dialog.BaseDialog.isAnyVisible()) return;
+        mVideoView.markPendingAudioTrackRefresh();
         if (!mVideoView.isPlaying()) return;
         pausedByFocusLoss = true;
         mVideoView.pause();
-        com.github.tvbox.osc.diag.DiagLog.event("playback_focus_pause");
+        com.github.tvbox.osc.diag.DiagLog.event("playback_focus_pause " + mVideoView.currentStreamVolumeSummary());
     }
 
     /** 焦点回来时只续播「因失焦而暂停」的那次，用户手动暂停不续播。 */
@@ -1557,8 +1563,9 @@ public class PlayFragment extends BaseLazyFragment {
         if (!pausedByFocusLoss) return;
         pausedByFocusLoss = false;
         if (mVideoView != null) {
+            mVideoView.markPendingAudioTrackRefresh();
             mVideoView.resume();
-            com.github.tvbox.osc.diag.DiagLog.event("playback_focus_resume");
+            com.github.tvbox.osc.diag.DiagLog.event("playback_focus_resume " + mVideoView.currentStreamVolumeSummary());
         }
     }
 

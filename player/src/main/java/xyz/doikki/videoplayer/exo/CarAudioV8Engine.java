@@ -35,34 +35,38 @@ import java.util.Arrays;
 final class CarAudioV8Engine {
 
     private static final float CEILING = CarAudioDynamicsEngine.SAMPLE_PEAK_CEILING;
-    private static final float TARGET_DB = -19.0f;
-    private static final float MAX_PROG_BOOST_DB = 13.5f;
+    // r110 clarity & whisper-protection calibration (from 2026-12-08 B01 real-car logs/recordings):
+    // -20.5 dBFS target restores +1.5 dB dynamic headroom (cuts limiter hits from ~10% to <2%);
+    // -33 dBFS speech gate + 14 s release + early anti-sigh taper (-6..-11 dB) keep whispers soft & detailed.
+    private static final float TARGET_DB = -20.5f;
+    private static final float MAX_PROG_BOOST_DB = 10.5f;
     private static final float MAX_PROG_CUT_DB = 6.0f;
     private static final float GATE_DB = -48.0f;
-    private static final float SPEECH_GATE_DB = -38.0f;
+    private static final float SPEECH_GATE_DB = -33.0f;
     private static final float VOCAL_RATIO_MIN = 0.35f;
     private static final float CENTER_RATIO_MIN = 0.55f;
     private static final float PROG_BOOTSTRAP_MS = 3000f;
     private static final float PROG_FAST_MS = 1200f;
     private static final float PROG_ATTACK_MS = 18000f;
-    private static final float PROG_RELEASE_MS = 8000f;
+    private static final float PROG_RELEASE_MS = 14000f;
     private static final float MUSIC_FALLBACK_MS = 15000f;
     private static final float MUSIC_FALLBACK_TC_MS = 12000f;
     private static final float GATE_HOLD_MS = 2500f;
     private static final float GATE_RELEASE_MS = 1500f;
     private static final float GATE_REOPEN_SMOOTH_MS = 180f;
     private static final float MID_DEADBAND_DB = 2.0f;
-    private static final float ANTI_SIGH_BELOW_TARGET_DB = 12.0f;
-    private static final float ANTI_SIGH_TAPER_SPAN_DB = 6.0f;
-    private static final float MAX_MID_SIDE_LIFT_DB = 1.4f;
-    // Phase 2 cabin-noise adaptation (calibrated from real B01 50-250 Hz floor: parked -71..-67 dBFS,
-    // city -65..-59 dBFS, expressway/highway -58..-54 dBFS). When cabin floor is absent (NaN) or <= -66 dBFS,
-    // noiseAdapt stays 0.0 and V8 behaves identically to the r108 baseline.
-    private static final float NOISE_FLOOR_QUIET_DB = -66.0f;
-    private static final float NOISE_FLOOR_HIGH_DB = -54.0f;
-    private static final float NOISE_ADAPT_TARGET_LIFT_DB = 1.5f;   // -19.0 -> -17.5 dBFS
-    private static final float NOISE_ADAPT_MID_SIDE_LIFT_DB = 0.6f; // 1.4 -> 2.0 dB
-    private static final float NOISE_ADAPT_BOOST_HEADROOM_DB = 1.0f; // prog 13.5->14.5, midCap 14.5->15.5
+    private static final float MID_UP_SLOPE = 0.18f;
+    private static final float MID_MAX_LOCAL_BOOST_DB = 1.2f;
+    private static final float ANTI_SIGH_BELOW_TARGET_DB = 6.0f;
+    private static final float ANTI_SIGH_TAPER_SPAN_DB = 5.0f;
+    private static final float MAX_MID_SIDE_LIFT_DB = 1.2f;
+    // Phase 2 cabin-noise adaptation (calibrated from 2026-12-07 & 12-08 B01 50-250 Hz floor:
+    // parked -79..-66 dBFS, city -64..-59 dBFS, expressway/highway -58..-51 dBFS).
+    private static final float NOISE_FLOOR_QUIET_DB = -64.0f;
+    private static final float NOISE_FLOOR_HIGH_DB = -52.0f;
+    private static final float NOISE_ADAPT_TARGET_LIFT_DB = 1.0f;    // -20.5 -> -19.5 dBFS
+    private static final float NOISE_ADAPT_MID_SIDE_LIFT_DB = 0.5f;  // 1.2 -> 1.7 dB
+    private static final float NOISE_ADAPT_BOOST_HEADROOM_DB = 0.5f; // prog 10.5->11.0, midCap 11.5->12.0
     private static final float NOISE_ADAPT_ATTACK_MS = 12000f;
     private static final float NOISE_ADAPT_RELEASE_MS = 15000f;
     private static final int LOOKAHEAD_MS = 15;
@@ -356,7 +360,7 @@ final class CarAudioV8Engine {
         if (targetAdapt == 0f && noiseAdapt < 0.001f) noiseAdapt = 0f;
         float effectiveTargetDb = TARGET_DB + NOISE_ADAPT_TARGET_LIFT_DB * noiseAdapt;
         float effectiveMaxProgBoostDb = MAX_PROG_BOOST_DB + NOISE_ADAPT_BOOST_HEADROOM_DB * noiseAdapt;
-        float effectiveMidCapDb = 14.5f + NOISE_ADAPT_BOOST_HEADROOM_DB * noiseAdapt;
+        float effectiveMidCapDb = 11.5f + NOISE_ADAPT_BOOST_HEADROOM_DB * noiseAdapt;
         float effectiveMidSideLiftDb = MAX_MID_SIDE_LIFT_DB + NOISE_ADAPT_MID_SIDE_LIFT_DB * noiseAdapt;
 
         // 2. Dialog-Gated Program Loudness Leveler
@@ -416,10 +420,12 @@ final class CarAudioV8Engine {
             float sighKnee = midTarget - ANTI_SIGH_BELOW_TARGET_DB;
             if (envMidDb < sighKnee) {
                 float taper = Math.max(0f, 1f - (sighKnee - envMidDb) / ANTI_SIGH_TAPER_SPAN_DB);
-                float maxKneeBoost = Math.min(2.5f, (ANTI_SIGH_BELOW_TARGET_DB - MID_DEADBAND_DB) * 0.28f);
+                float maxKneeBoost = Math.min(MID_MAX_LOCAL_BOOST_DB,
+                        (ANTI_SIGH_BELOW_TARGET_DB - MID_DEADBAND_DB) * MID_UP_SLOPE);
                 midLocalDb = maxKneeBoost * taper;
             } else {
-                midLocalDb = Math.min(2.5f, (midTarget - MID_DEADBAND_DB - envMidDb) * 0.28f);
+                midLocalDb = Math.min(MID_MAX_LOCAL_BOOST_DB,
+                        (midTarget - MID_DEADBAND_DB - envMidDb) * MID_UP_SLOPE);
             }
         } else if (envMidDb > midTarget + MID_DEADBAND_DB) {
             midLocalDb = -Math.min(3.5f, (envMidDb - (midTarget + MID_DEADBAND_DB)) * 0.35f);
@@ -428,12 +434,12 @@ final class CarAudioV8Engine {
         }
 
         envHighDb = follow(envHighDb, hNorm, ms, hNorm > envHighDb ? 60f : 350f);
-        float highLocalDb = -Math.min(4.0f, Math.max(0f, envHighDb - (-18.5f)) * 0.35f);
+        float highLocalDb = -Math.min(4.0f, Math.max(0f, envHighDb - (-19.5f)) * 0.35f);
 
-        // Keep low (<250 Hz) and high (>3.5 kHz) caps unchanged under road noise so only vocal clarity rises.
-        float endGainLow = userGain * dbToLinear(clamp(progMakeupDb + lowLocalDb, -12f, 12.5f));
+        // Keep low (<250 Hz) and high (>3.5 kHz) caps strictly restrained so whispers & SBR highs stay clean.
+        float endGainLow = userGain * dbToLinear(clamp(progMakeupDb + lowLocalDb, -12f, 10.0f));
         float endGainMid = userGain * dbToLinear(clamp(progMakeupDb + midLocalDb, -10f, effectiveMidCapDb));
-        float endGainHigh = userGain * dbToLinear(clamp(progMakeupDb + highLocalDb, -10f, 13.0f));
+        float endGainHigh = userGain * dbToLinear(clamp(progMakeupDb + highLocalDb, -10f, 10.0f));
         float endMidLift = channels == 2 ? dbToLinear(effectiveMidSideLiftDb * speechProb) : 1f;
 
         // 4. Recombine 3 bands + Mid/Side center-vocal lift + 15 ms Lookahead Peak Limiter

@@ -612,11 +612,13 @@ public class VideoView<P extends AbstractPlayer> extends FrameLayout
      * 播放状态下开始播放
      */
     protected void startInPlaybackState() {
-        mMediaPlayer.start();
-        setPlayState(STATE_PLAYING);
+        // Acquire MEDIA/MOVIE AudioFocus before AudioTrack.start() so CarAudioService binds
+        // the track to an active, unducked media focus context on Android Automotive.
         if (mAudioFocusHelper != null && !isMute()) {
             mAudioFocusHelper.requestFocus();
         }
+        mMediaPlayer.start();
+        setPlayState(STATE_PLAYING);
         mPlayerContainer.setKeepScreenOn(true);
     }
 
@@ -702,12 +704,17 @@ public class VideoView<P extends AbstractPlayer> extends FrameLayout
         }
     }
 
+    /** Hook invoked after AudioFocus is acquired and right before {@code mMediaPlayer.start()} on resume. */
+    protected void onBeforeResumeStart() {
+    }
+
     private void resumePlay(){
-        mMediaPlayer.start();
-        setPlayState(STATE_PLAYING);
         if (mAudioFocusHelper != null && !isMute()) {
             mAudioFocusHelper.requestFocus();
         }
+        onBeforeResumeStart();
+        mMediaPlayer.start();
+        setPlayState(STATE_PLAYING);
         mPlayerContainer.setKeepScreenOn(true);
     }
     /**
@@ -1066,9 +1073,14 @@ public class VideoView<P extends AbstractPlayer> extends FrameLayout
         applyVolume();
     }
 
-    /** 恢复保存的应用音量。 */
+    /** 恢复保存的应用音量（强制刷新底层输出，避免切窗后被缓存短路）。 */
     public void restoreVolume() {
         mDuckVolumeFactor = 1f;
+        forceApplyVolume();
+    }
+
+    /** Subclasses with dedup caches override this to force a downstream player/sink sync. */
+    protected void forceApplyVolume() {
         applyVolume();
     }
 

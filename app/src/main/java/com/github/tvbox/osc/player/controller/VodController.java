@@ -44,7 +44,6 @@ import com.google.android.exoplayer2.ui.SubtitleView;
 import com.github.tvbox.osc.ui.adapter.ParseAdapter;
 import com.github.tvbox.osc.ui.adapter.SelectDialogAdapter;
 import com.github.tvbox.osc.ui.dialog.SelectDialog;
-import com.github.tvbox.osc.ui.dialog.AudioModeDialog;
 import com.github.tvbox.osc.util.FastClickCheckUtil;
 import com.github.tvbox.osc.util.DanmuHelper;
 import com.github.tvbox.osc.util.HawkConfig;
@@ -452,15 +451,13 @@ public class VodController extends BaseController {
     }
     private void updateAudioButtons() {
         if (mAudioCompareBtn != null) {
-            mAudioCompareBtn.setText(CarEnhance.audioProcessingMode().label);
+            mAudioCompareBtn.setText("智能音效" + (CarEnhance.audioEnhancementEnabled() ? "开" : "关"));
         }
     }
 
-    private void showAudioModeDialog() {
-        new AudioModeDialog(mActivity, CarEnhance.audioProcessingMode(), mode -> {
-            CarEnhance.setAudioProcessingMode(mode);
-            updateAudioButtons();
-        }).show();
+    private void toggleSmartAudio() {
+        CarEnhance.toggleAudioEnhancement(mCarVideoView);
+        updateAudioButtons();
     }
 
     private void updateFrameRateDisplay() {
@@ -740,7 +737,7 @@ public class VodController extends BaseController {
         mCarSrBtn = findViewById(R.id.play_car_sr);
         mCarInterpBtn = findViewById(R.id.play_car_interp);
         mAudioCompareBtn = findViewById(R.id.play_audio_compare);
-        mAudioCompareBtn.setOnClickListener(v -> showAudioModeDialog());
+        mAudioCompareBtn.setOnClickListener(v -> toggleSmartAudio());
         mCarVideoBtn.setOnClickListener(new OnClickListener() {
             @Override
             public void onClick(View v) {

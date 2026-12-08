@@ -11,6 +11,11 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[2]
 SOURCES = {
     'androidx/annotation/NonNull.java': 'package androidx.annotation; public @interface NonNull {}',
+    'android/os/Build.java': '''package android.os;
+public class Build {
+ public static class VERSION { public static int SDK_INT = 32; }
+ public static class VERSION_CODES { public static final int O = 26; }
+}''',
     'android/os/Looper.java': 'package android.os; public class Looper { public static Looper getMainLooper(){return new Looper();} }',
     'android/os/Handler.java': '''package android.os;
 import java.util.*;
@@ -31,39 +36,80 @@ public class Context {
  public Context getApplicationContext(){return this;}
  public Object getSystemService(String name){return manager;}
 }''',
+    'android/media/AudioAttributes.java': '''package android.media;
+public class AudioAttributes {
+ public static final int USAGE_MEDIA=1, CONTENT_TYPE_MOVIE=3;
+ public final int usage, contentType;
+ AudioAttributes(int u, int c){usage=u;contentType=c;}
+ public static class Builder {
+  int u, c;
+  public Builder setUsage(int v){u=v;return this;}
+  public Builder setContentType(int v){c=v;return this;}
+  public AudioAttributes build(){return new AudioAttributes(u,c);}
+ }
+}''',
+    'android/media/AudioFocusRequest.java': '''package android.media;
+public class AudioFocusRequest {
+ public final int focusGain;
+ public final AudioAttributes attrs;
+ public final AudioManager.OnAudioFocusChangeListener listener;
+ public final boolean delayed;
+ AudioFocusRequest(int g, AudioAttributes a, AudioManager.OnAudioFocusChangeListener l, boolean d){
+  focusGain=g;attrs=a;listener=l;delayed=d;
+ }
+ public static class Builder {
+  int g; AudioAttributes a; AudioManager.OnAudioFocusChangeListener l; boolean d;
+  public Builder(int focusGain){g=focusGain;}
+  public Builder setAudioAttributes(AudioAttributes v){a=v;return this;}
+  public Builder setOnAudioFocusChangeListener(AudioManager.OnAudioFocusChangeListener v){l=v;return this;}
+  public Builder setAcceptsDelayedFocusGain(boolean v){d=v;return this;}
+  public AudioFocusRequest build(){return new AudioFocusRequest(g,a,l,d);}
+ }
+}''',
     'android/media/AudioManager.java': '''package android.media;
 public class AudioManager {
  public interface OnAudioFocusChangeListener {void onAudioFocusChange(int f);}
  public static final int STREAM_MUSIC=3,AUDIOFOCUS_GAIN=1,AUDIOFOCUS_GAIN_TRANSIENT=2,
  AUDIOFOCUS_LOSS=-1,AUDIOFOCUS_LOSS_TRANSIENT=-2,AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK=-3,
  AUDIOFOCUS_REQUEST_GRANTED=1;
- public int requests, abandons;
+ public int requests, abandons, modernRequests, modernAbandons;
+ public AudioFocusRequest lastRequest;
  public int requestAudioFocus(OnAudioFocusChangeListener l,int s,int g){requests++;return 1;}
  public int abandonAudioFocus(OnAudioFocusChangeListener l){abandons++;return 1;}
+ public int requestAudioFocus(AudioFocusRequest r){modernRequests++;requests++;lastRequest=r;return 1;}
+ public int abandonAudioFocusRequest(AudioFocusRequest r){modernAbandons++;abandons++;return 1;}
+ public int getStreamVolume(int s){return 18;}
+ public int getStreamMaxVolume(int s){return 32;}
 }''',
     'xyz/doikki/videoplayer/player/VideoView.java': '''package xyz.doikki.videoplayer.player;
 import android.content.Context;
 class VideoView {
- final Context context=new Context(); boolean playing=true, mute; float duck=1; int starts;
+ final Context context=new Context(); boolean playing=true, mute; float duck=1; int starts, restores;
  AudioFocusHelper helper;
  Context getContext(){return context;}
  boolean isPlaying(){return playing;} boolean isMute(){return mute;}
  void start(){playing=true;starts++;helper.requestFocus();}
  void pauseForAudioFocus(){playing=false;}
  void duckVolume(float f){duck=f;}
- void restoreVolume(){duck=1;}
+ void restoreVolume(){duck=1;restores++;}
  float output(){return mute ? 0 : duck;}
 }''',
     'xyz/doikki/videoplayer/player/AudioFocusHelperHostTest.java': '''package xyz.doikki.videoplayer.player;
+import android.media.AudioAttributes;
 import android.media.AudioManager;
+import android.os.Build;
 import android.os.Handler;
 public class AudioFocusHelperHostTest {
  static int checks;
  static void check(boolean ok,String label){checks++;if(!ok)throw new AssertionError(label);}
  static void event(AudioFocusHelper h,int f){h.onAudioFocusChange(f);Handler.drain();}
  public static void main(String[] args){
+  Build.VERSION.SDK_INT = 32;
   VideoView v=new VideoView(); AudioFocusHelper h=new AudioFocusHelper(v);v.helper=h;
   h.requestFocus(); check(v.output()==1,"first focus");
+  check(v.context.manager.modernRequests==1 && v.context.manager.lastRequest!=null,"API 32 uses AudioFocusRequest");
+  check(v.context.manager.lastRequest.attrs.usage==AudioAttributes.USAGE_MEDIA
+     && v.context.manager.lastRequest.attrs.contentType==AudioAttributes.CONTENT_TYPE_MOVIE,"MEDIA/MOVIE attributes");
   for(int i=0;i<10;i++){
    event(h,AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK);check(v.output()==.1f,"duck");
    h.requestFocus();check(v.output()==1,"synchronous restore");
@@ -75,6 +121,7 @@ public class AudioFocusHelperHostTest {
    event(h,AudioManager.AUDIOFOCUS_GAIN);check(v.playing,"transient resumes");check(v.output()==1,"transient restores");
   }
   event(h,AudioManager.AUDIOFOCUS_LOSS_TRANSIENT);h.abandonFocus();
+  check(v.context.manager.modernAbandons>0,"API 32 uses abandonAudioFocusRequest");
   int starts=v.starts;event(h,AudioManager.AUDIOFOCUS_GAIN);
   check(v.starts==starts && !v.playing,"manual pause never auto resumes");
   v.playing=true;h.requestFocus();v.mute=true;

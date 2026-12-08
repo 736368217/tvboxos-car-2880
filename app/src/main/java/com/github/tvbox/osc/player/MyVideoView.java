@@ -41,7 +41,12 @@ public class MyVideoView extends VideoView implements DrawHandler.Callback,
     /** 诊断用：上一次真正生效的应用内增益，避免拖动时刷屏。 */
     private float mLastLoggedGain = -1f;
     private volatile float mAppAudioGain = 1f;
+    private boolean mPendingAudioTrackRefresh;
     private VolumeBoostRequestListener mVolumeBoostRequestListener;
+
+    public void markPendingAudioTrackRefresh() {
+        mPendingAudioTrackRefresh = true;
+    }
 
     public void setVolumeBoostRequestListener(VolumeBoostRequestListener listener) {
         mVolumeBoostRequestListener = listener;
@@ -368,6 +373,41 @@ public class MyVideoView extends VideoView implements DrawHandler.Callback,
     @Override
     protected void applyVolume() {
         CarEnhance.applyAudio(this);
+    }
+
+    @Override
+    protected void forceApplyVolume() {
+        CarEnhance.applyAudio(this, true);
+    }
+
+    @Override
+    protected void onBeforeResumeStart() {
+        CarEnhance.applyAudio(this, true);
+        if (!mPendingAudioTrackRefresh) return;
+        mPendingAudioTrackRefresh = false;
+        if (mMediaPlayer instanceof ExoPlayer) {
+            xyz.doikki.videoplayer.exo.CarAudioDynamicsEngine.Mode mode = CarEnhance.audioProcessingMode();
+            float base = com.github.tvbox.osc.car.VolumeBoostMath.outputVolume(mAppAudioGain,
+                    getAudioVolumeFactor(), true, mode != xyz.doikki.videoplayer.exo.CarAudioDynamicsEngine.Mode.ORIGINAL);
+            String detail = ((ExoPlayer) mMediaPlayer).refreshAudioTrackForResume(base);
+            com.github.tvbox.osc.diag.DiagLog.event("audio_resume_refresh " + detail
+                    + " mode=" + mode.name()
+                    + " gain=" + Math.round(mAppAudioGain * 100) + "%"
+                    + " " + currentStreamVolumeSummary());
+        }
+    }
+
+    public String currentStreamVolumeSummary() {
+        try {
+            android.media.AudioManager am = (android.media.AudioManager) getContext().getApplicationContext()
+                    .getSystemService(Context.AUDIO_SERVICE);
+            if (am != null) {
+                return "streamVol=" + am.getStreamVolume(android.media.AudioManager.STREAM_MUSIC)
+                        + "/" + am.getStreamMaxVolume(android.media.AudioManager.STREAM_MUSIC);
+            }
+        } catch (Throwable ignored) {
+        }
+        return "streamVol=-";
     }
 
     /** Used on prepare, focus changes, foreground resume and window reattachment. */

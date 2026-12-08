@@ -23,7 +23,6 @@ import com.orhanobut.hawk.Hawk;
 
 import org.greenrobot.eventbus.EventBus;
 
-import xyz.doikki.videoplayer.exo.CarAudioDynamicsEngine.Mode;
 import xyz.doikki.videoplayer.render.VideoEnhanceTiers;
 
 /** Advanced settings using the same sheet and option rows as the original app dialogs. */
@@ -40,12 +39,12 @@ public class AdvancedSettingsDialog extends SettingSheetDialog {
         clearRows();
         final Activity owner = ownerActivity();
 
-        addRow("增强音量", "原始声音、车载均衡、高速压缩或智能人声(V8)", CarEnhance.audioProcessingMode().label, v ->
-                new AudioModeDialog(getContext(), CarEnhance.audioProcessingMode(), mode -> {
-                    CarEnhance.setAudioProcessingMode(mode);
+        addRow("智能音效", "人声动态优化与舱内路噪自适应（关闭为原始直通）",
+                CarEnhance.audioEnhancementEnabled() ? "已开启" : "已关闭", v -> {
+                    CarEnhance.toggleAudioEnhancement();
                     notifyChanged();
                     render();
-                }).show());
+                });
 
         addRow("应用内音量", "播放页左右区域上下滑动调整，不修改系统音量",
                 Math.round(CarEnhance.appGain() * 100) + "%", null);

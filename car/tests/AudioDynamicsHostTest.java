@@ -225,11 +225,11 @@ public final class AudioDynamicsHostTest {
             p.configure(new AudioFormat(rate, ch, C.ENCODING_PCM_16BIT));
             p.flush();
 
-            // Quiet centered vocal tone (1 kHz, -30 dBFS) should lift near -18 dBFS target
+            // Quiet centered vocal tone (1 kHz, -30 dBFS) should lift near -20.5 dBFS headroom-safe target
             short[] quietVocal = toneFreq(rate, ch, 100, .04472136, 1000.0);
             short[] outQuiet = settle(p, quietVocal, 65);
             double qDb = db(outQuiet, 0);
-            check(qDb >= -21.5 && qDb <= -14.5,
+            check(qDb >= -22.5 && qDb <= -16.5,
                     "V8 " + rate + "Hz " + ch + "ch quiet vocal levels to target: " + qDb);
 
             // 500% transient spike must never exceed -1.5 dBFS ceiling (+1 LSB) across lookahead window
@@ -271,9 +271,10 @@ public final class AudioDynamicsHostTest {
         check(Math.abs(afterBass - outQ) <= 2.5,
                 "V8 dialog gate resists bass burst ducking: before=" + outQ + " after=" + afterBass);
 
-        // Whispered low-bitrate anti-pumping & gain cap check (r108):
-        // After a long quiet pause (-55 dBFS), re-entering whispered dialogue (-39 dBFS) must NOT
-        // snap gain abruptly in a single packet and total gain must stay capped <= +16 dB (~6.3x).
+        // Whispered low-bitrate anti-pumping & whisper-detail preservation check (r108 + r110):
+        // After normal speech (-24 dBFS) and a quiet pause (-57 dBFS), re-entering whispered dialogue
+        // (-35 dBFS / -39 dBFS) must NOT snap gain, must stay capped <= +12.5 dB, and must preserve
+        // soft-vs-normal dynamic separation (>= 8 dB quieter than normal dialogue).
         AudioGainProcessor pW = AudioGainProcessor.create();
         pW.setMode(Mode.CAR_DIALOGUE_V8);
         pW.configure(new AudioFormat(48000, 2, C.ENCODING_PCM_16BIT));
@@ -281,14 +282,20 @@ public final class AudioDynamicsHostTest {
         short[] normalSpeech = toneFreq(48000, 2, 100, .0891, 1000.0); // -24 dBFS
         short[] deepPause = toneFreq(48000, 2, 100, .0020, 1000.0);    // -57 dBFS (below gate)
         short[] whisper = toneFreq(48000, 2, 100, .0158, 1000.0);      // -39 dBFS (whispered dialogue)
-        settle(pW, normalSpeech, 40);
+        short[] softTalk = toneFreq(48000, 2, 100, .0251, 1000.0);     // -35 dBFS (11 dB below normal)
+        double normalOutDb = db(settle(pW, normalSpeech, 40), 0);
+        double softTalkOutDb = db(settle(pW, softTalk, 50), 0);        // 5 s sustained soft whisper
+        double whisperSeparationDb = normalOutDb - softTalkOutDb;
+        check(whisperSeparationDb >= 8.0,
+                "V8 preserves whisper-vs-normal contrast (>=8 dB): normal=" + normalOutDb
+                        + " soft=" + softTalkOutDb + " sep=" + whisperSeparationDb);
         settle(pW, deepPause, 45); // 4.5 s pause -> past 2.5 s hold, gate smoothly releasing
         short[] firstWhisper = run(pW, whisper);
         short[] settledWhisper = settle(pW, whisper, 30);
         double firstWhisperGainDb = db(firstWhisper, 0) - db(whisper, 0);
         double settledWhisperGainDb = db(settledWhisper, 0) - db(whisper, 0);
-        check(settledWhisperGainDb <= 16.0,
-                "V8 whisper boost stays capped <= 16 dB (no +20 dB SBR over-push): " + settledWhisperGainDb);
+        check(settledWhisperGainDb <= 12.5,
+                "V8 whisper boost stays restrained <= 12.5 dB: " + settledWhisperGainDb);
         check(firstWhisperGainDb <= settledWhisperGainDb + 1.0,
                 "V8 gate re-entry does not overshoot on first whisper packet: first=" + firstWhisperGainDb
                         + " settled=" + settledWhisperGainDb);
@@ -322,8 +329,8 @@ public final class AudioDynamicsHostTest {
             check(Math.abs(parkedDb - baseDb) <= 0.15,
                     "parked noise does not shift V8 baseline: base=" + baseDb + " parked=" + parkedDb);
 
-            // 2. Highway road noise (-54 dBFS) rises slowly (12 s TC) without abrupt jump.
-            AudioGainProcessor.updateCabinNoiseFloorDb(-54.0f);
+            // 2. Highway road noise (-52 dBFS) rises slowly (12 s TC) without abrupt jump.
+            AudioGainProcessor.updateCabinNoiseFloorDb(-52.0f);
             settle(p, vocal, 9); // ~1.0 s
             float earlyAdapt = p.v8NoiseAdapt();
             check(earlyAdapt > 0.03f && earlyAdapt < 0.16f,
@@ -332,9 +339,9 @@ public final class AudioDynamicsHostTest {
             double highwayDb = db(settle(p, vocal, 450), 0); // +45 s -> settled near 1.0
             float highAdapt = p.v8NoiseAdapt();
             double liftDb = highwayDb - parkedDb;
-            check(highAdapt > 0.95f, "V8 noise adapt converges near 1.0 at -54 dBFS: " + highAdapt);
-            check(liftDb >= 1.3 && liftDb <= 2.6,
-                    "highway road noise lifts centered vocal gently (+1.3..+2.6 dB): lift=" + liftDb);
+            check(highAdapt > 0.95f, "V8 noise adapt converges near 1.0 at -52 dBFS: " + highAdapt);
+            check(liftDb >= 1.0 && liftDb <= 2.0,
+                    "highway road noise lifts centered vocal gently (+1.0..+2.0 dB): lift=" + liftDb);
 
             // Ceiling still strictly enforced at 500% gain under full highway adaptation.
             p.setGain(5f);

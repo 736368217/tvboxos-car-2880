@@ -49,7 +49,7 @@ public class ExoPlayer extends ExoMediaPlayer {
     private static AudioTrackMemory memory;
     private volatile long internalSubtitleDelayUs;
     private volatile float audioGain = 1f;
-    private volatile Mode audioProcessingMode = Mode.CAR_BALANCED;
+    private volatile Mode audioProcessingMode = Mode.CAR_DIALOGUE_V8;
     private final ArrayList<xyz.doikki.videoplayer.exo.AudioGainProcessor> audioGainProcessors = new ArrayList<>();
     private OnCuesListener onCuesListener;
     private boolean defaultSubtitleTrackSelected;
@@ -139,6 +139,42 @@ public class ExoPlayer extends ExoMediaPlayer {
      * Car edition: real audio session id of the running EXO engine, or 0 before it exists.
      * Used by the audio-effect chain (Equalizer/BassBoost/Virtualizer/LoudnessEnhancer).
      */
+    /**
+     * 切窗/后台恢复播放时重建干净的 AudioTrack 并强制重推音量，避免车机 CarAudioService
+     * 对跨后台复用的旧 AudioTrack 保留衰减/duck 状态（实车测得同位 seekTo 重建仅 ~19 ms）。
+     */
+    public String refreshAudioTrackForResume(float targetVolume) {
+        if (mInternalPlayer == null) return "player=null";
+        setAudioUsageMedia(true);
+        long pos = -1L;
+        boolean refreshedTrack = false;
+        try {
+            if (!mInternalPlayer.isCurrentMediaItemLive() && mInternalPlayer.getDuration() > 0) {
+                pos = Math.max(0L, mInternalPlayer.getCurrentPosition());
+                mInternalPlayer.seekTo(pos);
+                refreshedTrack = true;
+            }
+        } catch (Throwable ignored) {
+        }
+        float clamped = Math.max(0f, Math.min(1f, targetVolume));
+        // Nudge away from cached volume so ExoPlayerImpl.setVolume() cannot no-op when value equals 1.0f.
+        if (clamped >= 0.01f) {
+            mInternalPlayer.setVolume(Math.max(0f, clamped - 0.002f));
+        }
+        mInternalPlayer.setVolume(clamped);
+        return "pos=" + pos + " seekRefresh=" + refreshedTrack
+                + " session=" + getAudioSessionId()
+                + " playerVol=" + mInternalPlayer.getVolume();
+    }
+
+    public float getInternalPlayerVolume() {
+        try {
+            return mInternalPlayer == null ? -1f : mInternalPlayer.getVolume();
+        } catch (Throwable ignored) {
+            return -1f;
+        }
+    }
+
     public int getAudioSessionId() {
         try {
             return mInternalPlayer == null ? 0 : mInternalPlayer.getAudioSessionId();

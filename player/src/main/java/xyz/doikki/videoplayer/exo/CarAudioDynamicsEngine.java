@@ -33,7 +33,7 @@ public final class CarAudioDynamicsEngine {
         OFF(0, "关闭", -19.0f, 0f, 0f, 0f, 0f, 0f, 0f, 250f, 900f, 0f),
         CAR_BALANCED(1, "车载均衡", -19.0f, 16.5f, 6.0f, 0.34f, 3.5f, 0.35f, 3.5f, 250f, 900f, 18.0f),
         CAR_HIGHWAY(2, "高速压缩", -17.5f, 18.0f, 6.0f, 0.40f, 4.2f, 0.45f, 4.5f, 200f, 750f, 19.5f),
-        CAR_DIALOGUE_V8(3, "智能人声", -18.0f, 17.5f, 6.0f, 0.34f, 3.5f, 0.35f, 3.5f, 220f, 850f, 19.0f);
+        CAR_DIALOGUE_V8(3, "智能音效", -20.5f, 10.5f, 6.0f, 0.18f, 1.2f, 0.35f, 3.5f, 220f, 850f, 11.5f);
 
         public final int id;
         public final String label;
