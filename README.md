@@ -34,7 +34,7 @@ Linux 使用 `./gradlew`。依赖已缓存时可加 `--offline`。主机脚本�
 主机测试和 B01 Release 构建是日常门禁。不要再运行 12 变体矩阵，也不要为上游未纳入的设备兼容问题扩大本项目范围。Lint 的现存非阻断配置仍需审阅实际结果，命令退出 0 不表示零告警。
 
 设备验收要求见 [MuMu 与真车规范](car/handover/MUMU-VERIFICATION-SPEC.md)。MuMu API 35 只是功能代理环境；真车 API 32 的安装、OEM 窗口/后台策略和主观听感，只有实际车机证据才能确认。
-播放栏的增强音量提供「原始声音 / 车载均衡 / 高速压缩」，滤镜提供「原画 / 动漫暗光 / 动漫日间」。详见 [r101 播放与设置](car/handover/R101-PLAYBACK-SETTINGS.md)。
+播放栏提供「智能音效开/关」（开=V8 轻声保护+舱内底噪自适应，关=原始声音直通），滤镜提供「原画 / 动漫暗光 / 动漫日间」。详见 [r110 智能音效与切窗恢复](car/handover/R110-SMART-AUDIO-WHISPER-RESUME-FIX-RELEASE.md)。
 
 ## 应用内更新
 
@@ -78,3 +78,5 @@ Linux 使用 `./gradlew`。依赖已缓存时可加 `--offline`。主机脚本�
 2026-12-06：已发布 **3.1.0-car.7-r108 / versionCode 80**，PR #13 已合入 `main`（合并提交 `a1e77b12`），合入后补修提交 `935ec1c6`，版本提交 `3d3a948f`，最终包 SHA `69c2d88b…`。录音软 AAC 候选回退、B01 常驻语音会话不误让行、车速静态占位收口、V8 防过推泵浦均已通过主机回归、构建、B01 门禁和 MuMu 设备代理验收。R2/GitHub 已发布并完成整包 SHA/签名回读。见 [r108 说明与验收](car/handover/R108-SOFT-AAC-SPEED-STUB-V8-RELEASE.md)。
 
 2026-12-07：已发布 **3.1.0-car.7-r109 / versionCode 81**（代码提交 `b9903b44`，最终包 SHA `b27821b3…`）。基于 12-07 B01 实车日志修复录音按日索引 404 队头阻塞与车速初始粘性 `ts=0` 回调阻断 `STATIC_STUB` 收口，并上线 Phase 2 舱内 50–250 Hz 路噪自适应智能人声（V8，`-66 ~ -54 dBFS` 12s/15s 平滑微调目标电平与中置人声提拉）。主机回归（29 组全绿）、B01 门禁与 MuMu 设备代理验收（含阿里云日志上传实测）通过，R2 与 GitHub 资产整包 SHA/签名回读一致。见 [r109 说明与验收](car/handover/R109-AUDIO-INDEX-SPEED-STUB-V8-PHASE2-RELEASE.md)和[发布回读记录](car/reports/r109-release-verification.json)。
+
+2026-12-09：已发布 **3.1.0-car.7-r110 / versionCode 82**（代码提交 `459d6b57`，最终包 SHA `d739143e…`）。基于 12-08 B01 实车日志与录音修复切窗切回音量永久变小（先取 API 26+ `AudioFocusRequest(MEDIA/MOVIE)` 再起播、强制刷新音量并同位轻量重建 `AudioTrack`），调优 V8 轻声保护与 `-20.5 dBFS` 动态净空并收温和 Phase 2 舱内底噪自适应（`-64 ~ -52 dBFS`），同时退役「车载均衡 / 高速压缩」，在播放页与高级设置收口为「智能音效开/关」一键切换。主机回归（29 组全绿，含 96 项音频动态与 80 项现代焦点回归）、B01 门禁与 MuMu 实播/单键直通切换/切窗验收通过，R2 与 GitHub 资产整包 SHA/签名回读一致。见 [r110 说明与验收](car/handover/R110-SMART-AUDIO-WHISPER-RESUME-FIX-RELEASE.md)和[发布回读记录](car/reports/r110-release-verification.json)。

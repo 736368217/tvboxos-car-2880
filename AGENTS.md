@@ -22,4 +22,4 @@
 
 ## 当前状态
 
-2026-12-07：当前已发布 **3.1.0-car.7-r109 / versionCode 81**（代码提交 `b9903b44`，最终包 SHA `b27821b3…`）。本轮基于 12-07 B01 实车 r108 日志修复录音按日索引 404 队头阻塞与车速初始粘性 `ts=0` 回调阻止 `STATIC_STUB` 收口两个问题，并接入 Phase 2 舱内 50–250 Hz 底噪自适应智能人声（V8）。实现与验收边界见 `car/handover/R109-AUDIO-INDEX-SPEED-STUB-V8-PHASE2-RELEASE.md`。
+2026-12-09：当前已发布 **3.1.0-car.7-r110 / versionCode 82**（代码提交 `459d6b57`，最终包 SHA `d739143e…`）。本轮基于 12-08 B01 实车 r109 日志与录音：修复切窗切回音量永久变小（先取 API 26+ `AudioFocusRequest(MEDIA/MOVIE)` 再起播、强制刷新音量与同位轻量重建 `AudioTrack`），调优 V8 轻声保护（`-20.5 dBFS` 净空、`-33 dBFS` 门限、提前防叹气归零）与温和版 Phase 2 底噪自适应（`-64~-52 dBFS`），并退役车载均衡/高速压缩，将播放栏与高级设置收口为「智能音效开/关」单开关。实现与验收边界见 `car/handover/R110-SMART-AUDIO-WHISPER-RESUME-FIX-RELEASE.md`。
