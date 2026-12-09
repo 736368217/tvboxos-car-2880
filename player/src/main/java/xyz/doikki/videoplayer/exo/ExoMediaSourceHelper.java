@@ -212,7 +212,8 @@ public final class ExoMediaSourceHelper {
     private OkHttpDataSource.Factory getHttpDataSourceFactory() {
         if (mHttpDataSourceFactory == null) {
             OkHttpClient client = mClient != null ? mClient : new OkHttpClient.Builder().build();
-            mHttpDataSourceFactory = new OkHttpDataSource.Factory(client);
+            mHttpDataSourceFactory = new OkHttpDataSource.Factory(client)
+                    .setTransferListener(ExoTransferSpeedTracker.get());
         }
         return mHttpDataSourceFactory;
     }

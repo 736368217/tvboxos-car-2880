@@ -94,6 +94,10 @@ public class OkGoHelper {
         }
         builder.addInterceptor(loggingInterceptor);
 
+        // 车机蜂窝基站切换时快速发现半死连接（8s 建连 / 10s 读超时），交由 HlsErrorHandlingPolicy 500ms 重试。
+        builder.connectTimeout(8, TimeUnit.SECONDS);
+        builder.readTimeout(10, TimeUnit.SECONDS);
+        builder.writeTimeout(10, TimeUnit.SECONDS);
         builder.retryOnConnectionFailure(true);
         builder.followRedirects(true);
         builder.followSslRedirects(true);

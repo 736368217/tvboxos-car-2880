@@ -44,8 +44,9 @@ import xyz.doikki.videoplayer.exo.ExoMediaPlayer;
 
 public class ExoPlayer extends ExoMediaPlayer {
 
-    private static final long BUFFERING_TIMEOUT_MS = 15_000;
+    private static final long BUFFERING_TIMEOUT_MS = 10_000;
     private static final long RECOVERY_SUCCESS_PROGRESS_MS = 5_000;
+    private static final long MEANINGFUL_BUFFER_ADVANCE_MS = 2_000;
     private static AudioTrackMemory memory;
     private volatile long internalSubtitleDelayUs;
     private volatile float audioGain = 1f;
@@ -66,7 +67,7 @@ public class ExoPlayer extends ExoMediaPlayer {
             if (!shouldCheckBuffering()) return;
             long position = mInternalPlayer.getCurrentPosition();
             long bufferedPosition = mInternalPlayer.getBufferedPosition();
-            if (position != bufferingPosition || bufferedPosition > bufferingBufferedPosition) {
+            if (position != bufferingPosition || bufferedPosition >= bufferingBufferedPosition + MEANINGFUL_BUFFER_ADVANCE_MS) {
                 scheduleBufferingCheck();
                 return;
             }
@@ -74,6 +75,7 @@ public class ExoPlayer extends ExoMediaPlayer {
                     + ", buffered=" + bufferedPosition + ", loading=" + mInternalPlayer.isLoading()
                     + ", speed=" + mInternalPlayer.getPlaybackParameters().speed
                     + ", totalBuffered=" + mInternalPlayer.getTotalBufferedDuration()
+                    + ", exoSpeedKBps=" + (xyz.doikki.videoplayer.exo.ExoTransferSpeedTracker.get().bytesPerSecond() / 1024L)
                     + ", recoveryAttempted=" + bufferingRecoveryAttempted
                     + ", recoveryReadyPosition=" + bufferingRecoveryReadyPosition);
             logBufferingDecoders("stalled");
@@ -93,21 +95,22 @@ public class ExoPlayer extends ExoMediaPlayer {
 
     public ExoPlayer(Context context) {
         super(context);
-        // 车载移动网络预缓冲：拉高到 90s-240s（上限 160 MiB）抗基站切换/高架抖动，同时缩短起播与卡顿恢复门限。
+        // 车机流畅优先预缓冲（r111）：25s-60s / 48 MiB，优先保证播放流畅与卡顿后 4.5s 安全垫，
+        // 不再向 HLS 源站连续猛拉 240s/160 MiB 触发限流或拥塞；时间优先于字节阈值。
         setLoadControl(new DefaultLoadControl.Builder()
                 .setBufferDurationsMs(
-                        90_000,
-                        240_000,
+                        25_000,
+                        60_000,
                         1_500,
-                        3_000)
-                .setTargetBufferBytes(160 * 1024 * 1024)
-                .setPrioritizeTimeOverSizeThresholds(false)
-                .setBackBuffer(30_000, false)
+                        4_500)
+                .setTargetBufferBytes(48 * 1024 * 1024)
+                .setPrioritizeTimeOverSizeThresholds(true)
+                .setBackBuffer(15_000, false)
                 .build());
         setRenderersFactory(buildRenderersFactory(context, this));
         memory = AudioTrackMemory.getInstance(context);
         setAudioUsageMedia(readBool(com.github.tvbox.osc.util.HawkConfig.AUDIO_USAGE_MEDIA, true));
-        LOG.i("echo-exo-car-prebuffer-load-control min=90s max=240s cap=160MB back=30s");
+        LOG.i("echo-exo-car-prebuffer-load-control min=25s max=60s cap=48MB rebuf=4.5s back=15s");
     }
 
     private static boolean readBool(String key, boolean fallback) {
@@ -302,6 +305,7 @@ public class ExoPlayer extends ExoMediaPlayer {
     @Override
     public synchronized void setDataSource(String path, Map<String, String> headers) {
         resetBufferingRecovery();
+        xyz.doikki.videoplayer.exo.ExoTransferSpeedTracker.get().reset();
         defaultSubtitleTrackSelected = false;
         defaultSubtitleTrackSelectionClosed = false;
         for (xyz.doikki.videoplayer.exo.AudioGainProcessor processor : audioGainProcessors) processor.beginSource();
@@ -349,6 +353,12 @@ public class ExoPlayer extends ExoMediaPlayer {
     }
 
     private void logBufferingDecoders(String stage) {
+        long bufferedAheadMs = mInternalPlayer == null ? -1L
+                : Math.max(0L, mInternalPlayer.getBufferedPosition() - mInternalPlayer.getCurrentPosition());
+        long speedKBps = xyz.doikki.videoplayer.exo.ExoTransferSpeedTracker.get().bytesPerSecond() / 1024L;
+        LOG.i("echo-exo-buffering-net stage=" + stage + ", bufferedAheadMs=" + bufferedAheadMs
+                + ", exoSpeedKBps=" + speedKBps
+                + ", loading=" + (mInternalPlayer != null && mInternalPlayer.isLoading()));
         logBufferingDecoder(stage, "audio", mInternalPlayer.getAudioFormat(), mInternalPlayer.getAudioDecoderCounters());
         logBufferingDecoder(stage, "video", mInternalPlayer.getVideoFormat(), mInternalPlayer.getVideoDecoderCounters());
     }

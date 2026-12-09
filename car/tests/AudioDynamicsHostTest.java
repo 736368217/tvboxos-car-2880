@@ -284,18 +284,34 @@ public final class AudioDynamicsHostTest {
         short[] whisper = toneFreq(48000, 2, 100, .0158, 1000.0);      // -39 dBFS (whispered dialogue)
         short[] softTalk = toneFreq(48000, 2, 100, .0251, 1000.0);     // -35 dBFS (11 dB below normal)
         double normalOutDb = db(settle(pW, normalSpeech, 40), 0);
-        double softTalkOutDb = db(settle(pW, softTalk, 50), 0);        // 5 s sustained soft whisper
+        double softTalkOutDb = db(settle(pW, softTalk, 50), 0);        // 5 s sustained soft whisper (-35 dBFS centered)
         double whisperSeparationDb = normalOutDb - softTalkOutDb;
-        check(whisperSeparationDb >= 8.0,
-                "V8 preserves whisper-vs-normal contrast (>=8 dB): normal=" + normalOutDb
+        // r111 dual-gate: centered soft dialogue (-35 dBFS) gets targeted vocal lift (stays intelligible,
+        // ~6-9 dB below normal instead of buried >10 dB down) while staying clearly softer than normal speech.
+        check(whisperSeparationDb >= 5.0 && whisperSeparationDb <= 10.0,
+                "V8 balances soft-dialogue clarity and contrast (5..10 dB): normal=" + normalOutDb
                         + " soft=" + softTalkOutDb + " sep=" + whisperSeparationDb);
+
+        // Dual-gate discrimination: wide-stereo ambient (-35 dBFS, L = -R) must get LESS boost than centered soft voice.
+        AudioGainProcessor pAmb = AudioGainProcessor.create();
+        pAmb.setMode(Mode.CAR_DIALOGUE_V8);
+        pAmb.configure(new AudioFormat(48000, 2, C.ENCODING_PCM_16BIT));
+        pAmb.flush();
+        settle(pAmb, normalSpeech, 40);
+        short[] wideAmbient = toneFreq(48000, 2, 100, .0251, 1000.0);
+        for (int i = 0; i < wideAmbient.length; i += 2) wideAmbient[i + 1] = (short) -wideAmbient[i];
+        double ambientOutDb = db(settle(pAmb, wideAmbient, 50), 0);
+        check(softTalkOutDb > ambientOutDb + 2.5,
+                "V8 dual-gate lifts centered soft dialogue above wide ambient: soft=" + softTalkOutDb
+                        + " ambient=" + ambientOutDb);
+
         settle(pW, deepPause, 45); // 4.5 s pause -> past 2.5 s hold, gate smoothly releasing
         short[] firstWhisper = run(pW, whisper);
         short[] settledWhisper = settle(pW, whisper, 30);
         double firstWhisperGainDb = db(firstWhisper, 0) - db(whisper, 0);
         double settledWhisperGainDb = db(settledWhisper, 0) - db(whisper, 0);
-        check(settledWhisperGainDb <= 12.5,
-                "V8 whisper boost stays restrained <= 12.5 dB: " + settledWhisperGainDb);
+        check(settledWhisperGainDb <= 13.5,
+                "V8 whisper boost stays restrained <= 13.5 dB: " + settledWhisperGainDb);
         check(firstWhisperGainDb <= settledWhisperGainDb + 1.0,
                 "V8 gate re-entry does not overshoot on first whisper packet: first=" + firstWhisperGainDb
                         + " settled=" + settledWhisperGainDb);

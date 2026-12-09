@@ -289,7 +289,7 @@ public class ExoMediaPlayer extends AbstractPlayer implements Player.Listener {
 
     @Override
     public long getTcpSpeed() {
-        return PlayerUtils.getNetSpeed(mAppContext);
+        return ExoTransferSpeedTracker.get().bytesPerSecond();
     }
 
     @Override
