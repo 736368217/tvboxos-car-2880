@@ -22,4 +22,4 @@
 
 ## 当前状态
 
-2026-12-09：当前已发布 **3.1.0-car.7-r110 / versionCode 82**（代码提交 `459d6b57`，最终包 SHA `d739143e…`）。本轮基于 12-08 B01 实车 r109 日志与录音：修复切窗切回音量永久变小（先取 API 26+ `AudioFocusRequest(MEDIA/MOVIE)` 再起播、强制刷新音量与同位轻量重建 `AudioTrack`），调优 V8 轻声保护（`-20.5 dBFS` 净空、`-33 dBFS` 门限、提前防叹气归零）与温和版 Phase 2 底噪自适应（`-64~-52 dBFS`），并退役车载均衡/高速压缩，将播放栏与高级设置收口为「智能音效开/关」单开关。实现与验收边界见 `car/handover/R110-SMART-AUDIO-WHISPER-RESUME-FIX-RELEASE.md`。
+2026-12-10：当前已发布 **3.1.0-car.7-r111 / versionCode 83**（代码提交 `504d91b9`，最终包 SHA `a239a8b2…`）。本轮基于桌面原片 `playlist (1).mp4` 离线调优与 12-09 实车卡顿日志：升级 V8 双门限居中轻声清晰度（`-32 dBFS` 慢节目门限 + `-39 dBFS` 居中轻声人声专用 `+4.0..+4.8 dB` 中频提拉与 `1.5→2.2 dB` 中置浮出，推进 Phase 2 高速清晰度）；修复右上角网速误读全系统 `TrafficStats.getTotalRxBytes()` 改为 `ExoTransferSpeedTracker` 真实媒体字节计；缓冲改为流畅优先 `25s–60s / 48 MiB / 卡顿后 4.5s` 并配 ExoPlayer `8s/10s` 快失超时。实现与验收边界见 `car/handover/R111-DUAL-GATE-VOCAL-SMOOTH-BUFFER-SPEED-RELEASE.md`。
