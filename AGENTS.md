@@ -22,4 +22,4 @@
 
 ## 当前状态
 
-2026-12-10：当前已发布 **3.1.0-car.7-r111 / versionCode 83**（代码提交 `504d91b9`，最终包 SHA `a239a8b2…`）。本轮基于桌面原片 `playlist (1).mp4` 离线调优与 12-09 实车卡顿日志：升级 V8 双门限居中轻声清晰度（`-32 dBFS` 慢节目门限 + `-39 dBFS` 居中轻声人声专用 `+4.0..+4.8 dB` 中频提拉与 `1.5→2.2 dB` 中置浮出，推进 Phase 2 高速清晰度）；修复右上角网速误读全系统 `TrafficStats.getTotalRxBytes()` 改为 `ExoTransferSpeedTracker` 真实媒体字节计；缓冲改为流畅优先 `25s–60s / 48 MiB / 卡顿后 4.5s` 并配 ExoPlayer `8s/10s` 快失超时。实现与验收边界见 `car/handover/R111-DUAL-GATE-VOCAL-SMOOTH-BUFFER-SPEED-RELEASE.md`。
+2026-12-12：当前已发布 **3.1.0-car.7-r112 / versionCode 84**（代码提交 `e31939f5`，最终包 SHA `3f8d8ab4…`）。本轮基于 12-10/12-11 两日实车高速底噪与限幅率数据：强化高速抗路噪掩蔽（高速目标 `+2.4 dB`、`<250 Hz` 轻切 `-2.5 dB` 腾净空、新增 `2.4 kHz` 高速清晰度提拉 `+2.2 dB`、中置人声 `1.5→2.5 dB`，驻车零变化），将 `CabinNoiseEstimator` 改为 80 槽/20 百分位敏捷窗消除上高架滞后，并移除设置页中失效的车速检测行与 `VehicleSpeedMonitor`。实现与验收边界见 `car/handover/R112-HIGHWAY-ANTIMASKING-V8-RETIRE-SPEED-RELEASE.md`。
