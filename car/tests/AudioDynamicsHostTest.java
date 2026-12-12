@@ -345,19 +345,25 @@ public final class AudioDynamicsHostTest {
             check(Math.abs(parkedDb - baseDb) <= 0.15,
                     "parked noise does not shift V8 baseline: base=" + baseDb + " parked=" + parkedDb);
 
-            // 2. Highway road noise (-52 dBFS) rises slowly (12 s TC) without abrupt jump.
+            // 2. Highway road noise (-52 dBFS) rises smoothly (8 s TC) without abrupt jump.
             AudioGainProcessor.updateCabinNoiseFloorDb(-52.0f);
             settle(p, vocal, 9); // ~1.0 s
             float earlyAdapt = p.v8NoiseAdapt();
-            check(earlyAdapt > 0.03f && earlyAdapt < 0.16f,
-                    "V8 noise adapt rises smoothly (12 s TC) after 1 s: " + earlyAdapt);
+            check(earlyAdapt > 0.05f && earlyAdapt < 0.22f,
+                    "V8 noise adapt rises smoothly (8 s TC) after 1 s: " + earlyAdapt);
 
             double highwayDb = db(settle(p, vocal, 450), 0); // +45 s -> settled near 1.0
             float highAdapt = p.v8NoiseAdapt();
             double liftDb = highwayDb - parkedDb;
             check(highAdapt > 0.95f, "V8 noise adapt converges near 1.0 at -52 dBFS: " + highAdapt);
-            check(liftDb >= 1.0 && liftDb <= 2.0,
-                    "highway road noise lifts centered vocal gently (+1.0..+2.0 dB): lift=" + liftDb);
+            check(liftDb >= 2.8 && liftDb <= 4.8,
+                    "highway road noise lifts centered 1 kHz vocal cleanly (+2.8..+4.8 dB): lift=" + liftDb);
+
+            // 2b. Highway 2.4 kHz presence boost adds extra clarity over 1 kHz (even net of K-weighting).
+            short[] vocal2k4 = toneFreq(48000, 2, 100, .0631, 2400.0);
+            double high2k4Db = db(settle(p, vocal2k4, 25), 0);
+            check(high2k4Db > highwayDb + 0.8,
+                    "highway 2.4 kHz presence lifts consonants above 1 kHz: 1k=" + highwayDb + " 2.4k=" + high2k4Db);
 
             // Ceiling still strictly enforced at 500% gain under full highway adaptation.
             p.setGain(5f);

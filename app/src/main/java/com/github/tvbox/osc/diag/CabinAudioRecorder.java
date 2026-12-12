@@ -189,9 +189,6 @@ public final class CabinAudioRecorder {
         if (context != null) appContext = context.getApplicationContext();
         playbackActive = playing;
         if (title != null && !title.isEmpty()) currentTitle = title;
-        if (playing && appContext != null) {
-            VehicleSpeedMonitor.get().ensureStarted(appContext);
-        }
         syncState(appContext);
         if (!playing) setState(State.IDLE);
     }
@@ -318,8 +315,8 @@ public final class CabinAudioRecorder {
             String day = new SimpleDateFormat("yyyy-MM-dd", Locale.US).format(new Date(file.lastModified()));
             ClipMeta legacy = new ClipMeta(file, day, file.lastModified(), 0L,
                     CarEnhance.audioProcessingMode().label, Math.round(CarEnhance.appGain() * 100),
-                    VehicleSpeedMonitor.get().latestSpeedRaw(), VehicleSpeedMonitor.get().latestDisplaySpeedRaw(),
-                    VehicleSpeedMonitor.get().currentState().name(), noiseEstimator.noiseFloorDb(),
+                    Float.NaN, Float.NaN,
+                    "RETIRED", noiseEstimator.noiseFloorDb(),
                     activeSourceName, silencedEvents.get(), yieldEvents.get(), "");
             if (!saveSidecarMeta(legacy)) {
                 lastUploadSummary = "待传信息保存失败";
@@ -725,13 +722,12 @@ public final class CabinAudioRecorder {
                     if (now - lastNoiseLogMs >= 15_000L) {
                         lastNoiseLogMs = now;
                         DiagLog.event(String.format(Locale.US,
-                                "cabin_noise floor=%s mic=%.1f band=%.1f play=%.1f speed=%s",
+                                "cabin_noise floor=%s mic=%.1f band=%.1f play=%.1f",
                                 Float.isNaN(noiseEstimator.noiseFloorDb()) ? "-"
                                         : String.format(Locale.US, "%.1f", noiseEstimator.noiseFloorDb()),
                                 noiseEstimator.lastMicRmsDb(),
                                 noiseEstimator.lastBandRmsDb(),
-                                playDb,
-                                VehicleSpeedMonitor.get().statusSummary()));
+                                playDb));
                     }
 
                     if (now - sliceStartMs >= SLICE_DURATION_MS) {
@@ -846,9 +842,9 @@ public final class CabinAudioRecorder {
                 durationMs,
                 CarEnhance.audioProcessingMode().label,
                 Math.round(CarEnhance.appGain() * 100),
-                VehicleSpeedMonitor.get().latestSpeedRaw(),
-                VehicleSpeedMonitor.get().latestDisplaySpeedRaw(),
-                VehicleSpeedMonitor.get().currentState().name(),
+                Float.NaN,
+                Float.NaN,
+                "RETIRED",
                 noiseEstimator.noiseFloorDb(),
                 activeSourceName,
                 silencedEvents.get(),

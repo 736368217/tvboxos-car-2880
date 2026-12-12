@@ -14,7 +14,7 @@ import java.util.Arrays;
 public final class CabinNoiseEstimator {
 
     public static final float QUIET_GAP_PLAYBACK_DB = -42.0f;
-    private static final int WINDOW_SLOTS = 200; // ~4s of quiet-gap frames (20 ms each) across ~15-60s playback
+    private static final int WINDOW_SLOTS = 80; // ~1.6s of quiet-gap frames (20 ms each): agile on highway on-ramps
     private static final int MIN_VALID_SAMPLES = 8;
 
     private final int sampleRate;
@@ -115,8 +115,8 @@ public final class CabinNoiseEstimator {
             if (sampleCount >= MIN_VALID_SAMPLES) {
                 System.arraycopy(quietSamples, 0, scratchSort, 0, sampleCount);
                 Arrays.sort(scratchSort, 0, sampleCount);
-                int p15 = Math.max(0, (int) Math.floor(sampleCount * 0.15));
-                noiseFloorDb = scratchSort[p15];
+                int p20 = Math.max(0, (int) Math.floor(sampleCount * 0.20));
+                noiseFloorDb = scratchSort[p20];
             }
         }
         return allZero;

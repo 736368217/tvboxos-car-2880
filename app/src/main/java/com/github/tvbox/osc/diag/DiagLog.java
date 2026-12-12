@@ -687,7 +687,6 @@ public final class DiagLog {
                     + "\nversion=" + currentAppVersion()
                     + "\nexportedAt=" + ts
                     + "\ndiagStatus=" + status()
-                    + "\nspeed=" + VehicleSpeedMonitor.get().statusSummary()
                     + "\ncabinRec=" + CabinAudioRecorder.get().statusSummary()
                     + "\n";
             zos.putNextEntry(new ZipEntry("summary.txt"));

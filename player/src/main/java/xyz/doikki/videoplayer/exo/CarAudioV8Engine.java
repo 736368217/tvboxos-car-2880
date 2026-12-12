@@ -65,16 +65,19 @@ final class CarAudioV8Engine {
     private static final float ANTI_SIGH_BELOW_TARGET_DB = 11.0f;
     private static final float ANTI_SIGH_TAPER_SPAN_DB = 5.0f;
     private static final float MAX_MID_SIDE_LIFT_DB = 1.5f;
-    // Phase 2 cabin-noise adaptation (calibrated from 2026-12-07..09 B01 50-250 Hz floor:
-    // parked -79..-66 dBFS, city -64..-59 dBFS, expressway/highway -58..-51 dBFS).
+    // Phase 2 cabin-noise adaptation (calibrated from 2026-12-07..11 B01 50-250 Hz floor:
+    // parked -79..-66 dBFS, city -64..-59 dBFS, highway -58..-50 dBFS where 250-3500 Hz road masking
+    // jumps +14..+15 dB while r111 limiter rate was only 0.48% — plenty of clean headroom for vocal lift).
     private static final float NOISE_FLOOR_QUIET_DB = -64.0f;
     private static final float NOISE_FLOOR_HIGH_DB = -52.0f;
-    private static final float NOISE_ADAPT_TARGET_LIFT_DB = 1.0f;     // -20.0 -> -19.0 dBFS
-    private static final float NOISE_ADAPT_MID_SIDE_LIFT_DB = 0.7f;   // 1.5 -> 2.2 dB center clarity in highway noise
-    private static final float NOISE_ADAPT_MID_LOCAL_LIFT_DB = 0.8f;  // +4.0 -> +4.8 dB quiet-dialogue boost on highway
-    private static final float NOISE_ADAPT_BOOST_HEADROOM_DB = 0.8f;  // prog 11.0->11.8, midCap 13.5->14.3
-    private static final float NOISE_ADAPT_ATTACK_MS = 12000f;
-    private static final float NOISE_ADAPT_RELEASE_MS = 15000f;
+    private static final float NOISE_ADAPT_TARGET_LIFT_DB = 2.4f;     // -20.0 -> -17.6 dBFS (~1.2 car clicks)
+    private static final float NOISE_ADAPT_MID_SIDE_LIFT_DB = 1.0f;   // 1.5 -> 2.5 dB center clarity in highway noise
+    private static final float NOISE_ADAPT_MID_LOCAL_LIFT_DB = 1.2f;  // +4.0 -> +5.2 dB quiet-dialogue boost on highway
+    private static final float NOISE_ADAPT_BOOST_HEADROOM_DB = 2.2f;  // prog 11.0->13.2, midCap 13.5->15.7
+    private static final float NOISE_ADAPT_LOW_CUT_DB = 2.5f;         // trim <250 Hz rumble on highway to free vocal headroom
+    private static final float NOISE_ADAPT_PRESENCE_DB = 2.2f;        // 2.4 kHz wide-Q vocal presence on highway (0 dB parked)
+    private static final float NOISE_ADAPT_ATTACK_MS = 8000f;         // faster 8 s ramp onto highway
+    private static final float NOISE_ADAPT_RELEASE_MS = 15000f;       // smooth 15 s decay at stops
     private static final int LOOKAHEAD_MS = 15;
     private static final float LIM_ATTACK_SEC = 0.005f;
     private static final float LIM_RELEASE_SEC = 0.080f;
@@ -120,6 +123,9 @@ final class CarAudioV8Engine {
     private final BiquadBank hp250 = new BiquadBank();
     private final BiquadBank lp3500 = new BiquadBank();
     private final BiquadBank hp3500 = new BiquadBank();
+    // Highway-only 2.4 kHz wide-Q vocal presence peaking EQ (0 dB flat bypass when parked).
+    private final BiquadBank presence2k4 = new BiquadBank();
+    private float lastPresenceGainDb = Float.NaN;
 
     private int configuredRate;
     private int configuredChannels;
@@ -190,6 +196,8 @@ final class CarAudioV8Engine {
         hp250.reset();
         lp3500.reset();
         hp3500.reset();
+        presence2k4.reset();
+        lastPresenceGainDb = Float.NaN;
         Arrays.fill(ringPcm, 0f);
         dequeHead = 0;
         dequeTail = 0;
@@ -213,16 +221,20 @@ final class CarAudioV8Engine {
         hp250.ensureChannels(channels);
         lp3500.ensureChannels(channels);
         hp3500.ensureChannels(channels);
+        presence2k4.ensureChannels(channels);
         kShelf.reset();
         kHpf.reset();
         lp250.reset();
         hp250.reset();
         lp3500.reset();
         hp3500.reset();
+        presence2k4.reset();
 
         designKWeighting(rate);
         designLr2(250.0, rate, lp250, hp250);
         designLr2(Math.min(3500.0, rate * 0.42), rate, lp3500, hp3500);
+        designPresencePeak(2400.0, 1.1, 0.0, rate, presence2k4);
+        lastPresenceGainDb = 0f;
 
         lookaheadFrames = Math.max(1, rate * LOOKAHEAD_MS / 1000);
         ringPcm = new float[lookaheadFrames * channels];
@@ -277,6 +289,26 @@ final class CarAudioV8Engine {
         double a2 = a1Single * a1Single;
         lp.setCoeffs(lpB0 * lpB0, 2.0 * lpB0 * lpB0, lpB0 * lpB0, a1, a2);
         hp.setCoeffs(hpB0 * hpB0, -2.0 * hpB0 * hpB0, hpB0 * hpB0, a1, a2);
+    }
+
+    /** Audio EQ Cookbook peaking filter for highway vocal consonant presence (2.4 kHz, Q=1.1). */
+    private static void designPresencePeak(double fc, double q, double gainDb, int fs, BiquadBank bank) {
+        if (Math.abs(gainDb) < 0.01) {
+            bank.setCoeffs(1.0, 0.0, 0.0, 0.0, 0.0);
+            return;
+        }
+        double clampedFc = Math.min(fc, fs * 0.40);
+        double a = Math.pow(10.0, gainDb / 40.0);
+        double w0 = 2.0 * Math.PI * clampedFc / fs;
+        double cosW0 = Math.cos(w0);
+        double alpha = Math.sin(w0) / (2.0 * q);
+        double a0 = 1.0 + alpha / a;
+        bank.setCoeffs(
+                (1.0 + alpha * a) / a0,
+                (-2.0 * cosW0) / a0,
+                (1.0 - alpha * a) / a0,
+                (-2.0 * cosW0) / a0,
+                (1.0 - alpha / a) / a0);
     }
 
     float currentNoiseAdapt() {
@@ -423,7 +455,9 @@ final class CarAudioV8Engine {
         float hNorm = highDbRaw + progMakeupDb;
 
         envLowDb = follow(envLowDb, lNorm, ms, lNorm > envLowDb ? 80f : 400f);
-        float lowLocalDb = -Math.min(7.0f, Math.max(0f, envLowDb - (-17.5f)) * 0.55f);
+        // Under highway road noise, gently trim <250 Hz rumble (-2.5 dB) to free peak headroom for vocals.
+        float lowLocalDb = -Math.min(7.0f, Math.max(0f, envLowDb - (-17.5f)) * 0.55f)
+                - NOISE_ADAPT_LOW_CUT_DB * noiseAdapt;
 
         // Faster vocal-band upward envelope (140 ms attack / 450 ms release) so short soft sentences
         // become immediately audible without dragging breaths/ambience up (gated by softSpeechProb).
@@ -460,6 +494,26 @@ final class CarAudioV8Engine {
         float endGainHigh = userGain * dbToLinear(clamp(progMakeupDb + highLocalDb, -10f, 10.0f));
         float vocalPresence = Math.max(speechProb, softSpeechProb);
         float endMidLift = channels == 2 ? dbToLinear(effectiveMidSideLiftDb * vocalPresence) : 1f;
+
+        // Highway-only 2.4 kHz wide-Q vocal presence boost on midBuf (0 dB bypassed when parked).
+        float presenceGainDb = NOISE_ADAPT_PRESENCE_DB * noiseAdapt;
+        if (presenceGainDb >= 0.02f) {
+            if (Float.isNaN(lastPresenceGainDb) || Math.abs(presenceGainDb - lastPresenceGainDb) >= 0.05f) {
+                designPresencePeak(2400.0, 1.1, presenceGainDb, safeRate, presence2k4);
+                lastPresenceGainDb = presenceGainDb;
+            }
+            for (int frame = 0; frame < frames; frame++) {
+                int base = frame * channels;
+                for (int ch = 0; ch < channels; ch++) {
+                    int idx = base + ch;
+                    midBuf[idx] = presence2k4.step(ch, midBuf[idx]);
+                }
+            }
+        } else if (lastPresenceGainDb != 0f) {
+            designPresencePeak(2400.0, 1.1, 0.0, safeRate, presence2k4);
+            presence2k4.reset();
+            lastPresenceGainDb = 0f;
+        }
 
         // 4. Recombine 3 bands + Mid/Side center-vocal lift + 15 ms Lookahead Peak Limiter
         float invFrames = 1f / frames;

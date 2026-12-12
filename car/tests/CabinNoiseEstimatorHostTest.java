@@ -64,8 +64,20 @@ public final class CabinNoiseEstimatorHostTest {
         }
         check(est.consecutiveZeroFrames() == 12, "consecutiveZeroFrames tracked: " + est.consecutiveZeroFrames());
 
+        // 6. Agile highway on-ramp tracking (r112): after parked baseline, 70 highway frames (~1.4 s quiet gaps)
+        // must push the estimated floor within 2 dB of highway road noise (no lingering 30-60 s lag).
+        CabinNoiseEstimator estRamp = new CabinNoiseEstimator(rate);
+        short[] parked = sine(rate, frame, 120.0, 0.0005);   // ~-69 dBFS
+        short[] highway = sine(rate, frame, 120.0, 0.0040);  // ~-51 dBFS
+        for (int i = 0; i < 40; i++) estRamp.processFrame(parked, frame, -60.0f);
+        float parkedFloor = estRamp.noiseFloorDb();
+        for (int i = 0; i < 70; i++) estRamp.processFrame(highway, frame, -60.0f);
+        float highwayFloor = estRamp.noiseFloorDb();
+        check(highwayFloor > parkedFloor + 14.0f,
+                "agile 80-slot window tracks highway on-ramp quickly: parked=" + parkedFloor + " highway=" + highwayFloor);
+
         System.out.printf(Locale.ROOT,
-                "CabinNoiseEstimatorHostTest PASS checks=%d roadFloor=%.2f dBFS hiBand=%.2f dBFS%n",
-                checks, floor, estHi.noiseFloorDb());
+                "CabinNoiseEstimatorHostTest PASS checks=%d roadFloor=%.2f dBFS hiBand=%.2f dBFS ramp=%.1f->%.1f%n",
+                checks, floor, estHi.noiseFloorDb(), parkedFloor, highwayFloor);
     }
 }

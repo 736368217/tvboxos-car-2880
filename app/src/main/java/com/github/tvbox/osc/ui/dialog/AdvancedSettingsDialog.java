@@ -131,24 +131,6 @@ public class AdvancedSettingsDialog extends SettingSheetDialog {
             render();
         });
 
-        com.github.tvbox.osc.diag.VehicleSpeedMonitor.get().ensureStarted(getContext());
-        addRow("车速/车况检测",
-                "只读接入 CarPropertyManager 车速属性（U1 实车验证）",
-                com.github.tvbox.osc.diag.VehicleSpeedMonitor.get().statusSummary(), v -> {
-            if (!com.github.tvbox.osc.diag.VehicleSpeedMonitor.hasPermission(
-                    getContext(), com.github.tvbox.osc.diag.VehicleSpeedMonitor.PERM_CAR_SPEED) && owner != null) {
-                ActivityCompat.requestPermissions(owner, new String[]{
-                        com.github.tvbox.osc.diag.VehicleSpeedMonitor.PERM_CAR_SPEED,
-                        com.github.tvbox.osc.diag.VehicleSpeedMonitor.PERM_CAR_POWERTRAIN
-                }, 1042);
-                Toast.makeText(getContext(), "已发起车速权限申请，授权后点此刷新", Toast.LENGTH_LONG).show();
-            } else {
-                com.github.tvbox.osc.diag.VehicleSpeedMonitor.get().reconnect(getContext());
-                Toast.makeText(getContext(), com.github.tvbox.osc.diag.VehicleSpeedMonitor.get().statusSummary(), Toast.LENGTH_SHORT).show();
-            }
-            render();
-        });
-
         addRow("录音自测 (5秒)", "独立验证开麦、底噪与 AAC 编码", "开始自测", v -> {
             Toast.makeText(getContext(), "正在自测录音 5 秒…", Toast.LENGTH_SHORT).show();
             com.github.tvbox.osc.diag.CabinAudioRecorder.get().runSelfTest(getContext(), msg -> {
@@ -197,7 +179,6 @@ public class AdvancedSettingsDialog extends SettingSheetDialog {
                                 + "\naudio=" + CarEnhance.audioProcessingMode().label
                                 + "\nback=" + InAppBackButton.getMode()
                                 + "\ncarclash=" + InAppBackButton.carClashBackSummary(getContext())
-                                + "\nspeed=" + com.github.tvbox.osc.diag.VehicleSpeedMonitor.get().statusSummary()
                                 + "\ncabinRec=" + com.github.tvbox.osc.diag.CabinAudioRecorder.get().statusSummary()));
             }
             Toast.makeText(getContext(), "诊断信息已复制", Toast.LENGTH_SHORT).show();
